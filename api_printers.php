@@ -232,10 +232,35 @@ if ($action === 'restore_windows_default') {
     exit;
 }
 
+/**
+ * Pastikan modul DirectPrint.exe tersedia (auto-compile jika belum ada)
+ */
+function ensureDirectPrintExe() {
+    $directPrintExe = __DIR__ . DIRECTORY_SEPARATOR . 'DirectPrint.exe';
+    $directPrintCs = __DIR__ . DIRECTORY_SEPARATOR . 'DirectPrint.cs';
+    $cscPath = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe';
+
+    if (!file_exists($directPrintExe) && file_exists($directPrintCs) && file_exists($cscPath)) {
+        $compileCmd = '"' . $cscPath . '" /nologo /target:exe /out:"' . $directPrintExe . '" ' .
+            '/r:System.dll /r:System.Drawing.dll ' .
+            '/r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.dll" ' .
+            '/r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.WindowsRuntime.dll" ' .
+            '/r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.InteropServices.WindowsRuntime.dll" ' .
+            '/r:"C:\Windows\System32\WinMetadata\Windows.Data.winmd" ' .
+            '/r:"C:\Windows\System32\WinMetadata\Windows.Foundation.winmd" ' .
+            '/r:"C:\Windows\System32\WinMetadata\Windows.Storage.winmd" ' .
+            '/optimize+ "' . $directPrintCs . '"';
+        @shell_exec($compileCmd);
+    }
+
+    return file_exists($directPrintExe) ? $directPrintExe : '';
+}
+
 // 4. Direct Print: Kirim perintah cetak langsung ke printer Windows via DirectPrint.exe tanpa membuka popup print browser
 if ($action === 'direct_print') {
     $printerName = isset($_REQUEST['printer']) ? trim($_REQUEST['printer']) : '';
     $htmlContent = isset($_REQUEST['html']) ? (string)$_REQUEST['html'] : '';
+    $copies = isset($_REQUEST['copies']) ? max(1, min(999, (int)$_REQUEST['copies'])) : 1;
     $dryRun = !empty($_REQUEST['dry_run']);
 
     if ($printerName === '') {
@@ -256,24 +281,8 @@ if ($action === 'direct_print') {
         exit;
     }
 
-    $directPrintExe = __DIR__ . DIRECTORY_SEPARATOR . 'DirectPrint.exe';
-    $directPrintCs = __DIR__ . DIRECTORY_SEPARATOR . 'DirectPrint.cs';
-    $cscPath = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe';
-
-    if (!file_exists($directPrintExe) && file_exists($directPrintCs) && file_exists($cscPath)) {
-        $compileCmd = '"' . $cscPath . '" /nologo /target:exe /out:"' . $directPrintExe . '" ' .
-            '/r:System.dll /r:System.Drawing.dll ' .
-            '/r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.dll" ' .
-            '/r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.WindowsRuntime.dll" ' .
-            '/r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.InteropServices.WindowsRuntime.dll" ' .
-            '/r:"C:\Windows\System32\WinMetadata\Windows.Data.winmd" ' .
-            '/r:"C:\Windows\System32\WinMetadata\Windows.Foundation.winmd" ' .
-            '/r:"C:\Windows\System32\WinMetadata\Windows.Storage.winmd" ' .
-            '/optimize+ "' . $directPrintCs . '"';
-        @shell_exec($compileCmd);
-    }
-
-    if (!file_exists($directPrintExe)) {
+    $directPrintExe = ensureDirectPrintExe();
+    if ($directPrintExe === '') {
         echo json_encode(['success' => false, 'error' => 'Modul DirectPrint.exe tidak ditemukan.']);
         exit;
     }
@@ -300,9 +309,10 @@ if ($action === 'direct_print') {
     $safeExe = '"' . $directPrintExe . '"';
     $safeHtml = '"' . $tempHtmlFile . '"';
     $safePrinter = '"' . str_replace('"', '\"', $printerName) . '"';
+    $copiesFlag = $copies > 1 ? (' --copies ' . $copies) : '';
     $extraFlag = $dryRun ? ' --dry-run' : '';
 
-    $cmdOutput = @shell_exec("$safeExe $safeHtml $safePrinter 600$extraFlag 2>&1");
+    $cmdOutput = @shell_exec("$safeExe $safeHtml $safePrinter 600$copiesFlag$extraFlag 2>&1");
     @unlink($tempHtmlFile);
 
     $parsed = @json_decode(trim((string)$cmdOutput), true);
@@ -320,7 +330,7 @@ if ($action === 'direct_print') {
 // 5. Safety Watchdog: Pantau real-time apakah print terhenti karena tombol Start/Pause printer atau printer mati/terputus -> Auto-Cancel Job
 if ($action === 'safety_watch') {
     $printerName = isset($_REQUEST['printer']) ? trim($_REQUEST['printer']) : '';
-    $activeWatch = !empty($_REQUEST['active']) ? '1' : '0';
+    $activeWatch = (!isset($_REQUEST['active']) || $_REQUEST['active'] !== '0') ? '1' : '0';
 
     if ($printerName === '') {
         $cfg = loadPrinterConfig();
@@ -335,8 +345,8 @@ if ($action === 'safety_watch') {
         exit;
     }
 
-    $directPrintExe = __DIR__ . DIRECTORY_SEPARATOR . 'DirectPrint.exe';
-    if (!file_exists($directPrintExe)) {
+    $directPrintExe = ensureDirectPrintExe();
+    if ($directPrintExe === '') {
         echo json_encode(['success' => true, 'safety_triggered' => false, 'active_jobs' => 0]);
         exit;
     }
@@ -354,7 +364,7 @@ if ($action === 'safety_watch') {
     exit;
 }
 
-// 6. Manual Emergency Purge: Batalkan seluruh job pada printer terpilih
+// 6. Manual Emergency Purge: Batalkan seluruh job pada printer terpilih + bersihkan RAM internal printer Zebra
 if ($action === 'purge_jobs') {
     $printerName = isset($_REQUEST['printer']) ? trim($_REQUEST['printer']) : '';
     if ($printerName === '') {
@@ -365,8 +375,8 @@ if ($action === 'purge_jobs') {
         }
     }
 
-    $directPrintExe = __DIR__ . DIRECTORY_SEPARATOR . 'DirectPrint.exe';
-    if ($printerName !== '' && file_exists($directPrintExe)) {
+    $directPrintExe = ensureDirectPrintExe();
+    if ($printerName !== '' && $directPrintExe !== '') {
         $safeExe = '"' . $directPrintExe . '"';
         $safePrinter = '"' . str_replace('"', '\"', $printerName) . '"';
         $cmdOutput = @shell_exec("$safeExe --purge $safePrinter 2>&1");
@@ -380,13 +390,25 @@ if ($action === 'purge_jobs') {
     exit;
 }
 
-// 7. Action: 'list' (Default)
+// 7. Action: 'list' (Default) - Utamakan DirectPrint.exe --list (<25ms & akurat deteksi USB PnP Offline/Paused)
 restorePendingWindowsDefaultPrinter(false);
 
 $printerCfg = loadPrinterConfig();
 $savedAppDefault = trim((string)($printerCfg['app_default_printer'] ?? ''));
 
-$psScript = <<<'POWERSHELL'
+$decoded = null;
+$directPrintExe = ensureDirectPrintExe();
+if ($directPrintExe !== '') {
+    $safeExe = '"' . $directPrintExe . '"';
+    $fastRaw = @shell_exec("$safeExe --list 2>&1");
+    $fastDecoded = @json_decode(trim((string)$fastRaw), true);
+    if (is_array($fastDecoded)) {
+        $decoded = $fastDecoded;
+    }
+}
+
+if (!is_array($decoded)) {
+    $psScript = <<<'POWERSHELL'
 $ProgressPreference = 'SilentlyContinue';
 $def = '';
 try {
@@ -442,7 +464,8 @@ if ($startJson !== false && ($startObj === false || $startJson < $startObj)) {
     $cleanJson = substr($jsonRaw, $startObj);
 }
 
-$decoded = json_decode($cleanJson, true);
+    $decoded = json_decode($cleanJson, true);
+}
 
 // Jika hanya ada 1 printer, PowerShell ConvertTo-Json mengembalikan single object bukannya array
 $printerList = [];

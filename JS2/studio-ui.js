@@ -147,6 +147,7 @@
       btnCancel.addEventListener("click", function () {
         var currentUrl = new URL(window.location.href);
         currentUrl.searchParams.delete("batch_id");
+        currentUrl.searchParams.delete("batch_id_np");
         window.location.href = currentUrl.toString();
       });
     }
@@ -234,10 +235,41 @@
       });
     }
 
-    var npBatchSelect = document.querySelector('select[name="batch_id_np"]');
+    var npWoSelect = document.getElementById("studioNpWoSelect");
+    if (npWoSelect) {
+      npWoSelect.addEventListener("change", function () {
+        var val = this.value;
+        var currentUrl = new URL(window.location.href);
+        currentUrl.searchParams.set("menu", "nameplate");
+        if (val) {
+          currentUrl.searchParams.set("wo_np", val);
+        } else {
+          currentUrl.searchParams.delete("wo_np");
+        }
+        currentUrl.searchParams.delete("batch_id_np");
+        window.location.href = currentUrl.toString();
+      });
+    }
+
+    var npBatchSelect = document.getElementById("studioNpBatchSelect") || document.querySelector('select[name="batch_id_np"]');
     if (npBatchSelect) {
       npBatchSelect.addEventListener("change", function () {
+        var val = this.value;
         showAppLoadingScreen("Memuat data batch nameplate...", "batch");
+        if (this.id === "studioNpBatchSelect") {
+          var currentUrl = new URL(window.location.href);
+          currentUrl.searchParams.set("menu", "nameplate");
+          if (val) {
+            currentUrl.searchParams.set("batch_id_np", val);
+          } else {
+            currentUrl.searchParams.delete("batch_id_np");
+          }
+          var prodDateEl = document.getElementById("npProdDateInput");
+          if (prodDateEl && prodDateEl.value) {
+            currentUrl.searchParams.set("prod_date_np", prodDateEl.value);
+          }
+          window.location.href = currentUrl.toString();
+        }
       });
     }
   }

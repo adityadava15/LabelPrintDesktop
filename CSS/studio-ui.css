@@ -671,3 +671,73 @@ body.light-theme .studio-brand-version {
 .studio-btn-action:hover {
   background: var(--studio-btn-hover) !important;
 }
+
+/* ==========================================================================
+   6. NAMEPLATE STUDIO PREVIEW GRID & CARDS (INSIDE STUDIO PREVIEW CANVAS)
+   ========================================================================== */
+.studio-np-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 12px !important;
+  width: 100% !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+}
+
+@media (max-width: 1180px) {
+  .studio-np-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+.studio-preview-canvas .nameplate-card {
+  background: #ffffff !important;
+  color: #111111 !important;
+  border: 1px solid rgba(15, 23, 42, 0.12) !important;
+  border-radius: 8px !important;
+  padding: 10px 12px !important;
+  min-height: 116px !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16) !important;
+  box-sizing: border-box !important;
+  transition: transform 0.15s ease, box-shadow 0.15s ease !important;
+  overflow: hidden !important;
+}
+
+.studio-preview-canvas .nameplate-card:hover {
+  transform: translateY(-2px) !important;
+  box-shadow: 0 5px 12px rgba(0, 0, 0, 0.24) !important;
+}
+
+.studio-preview-canvas .nameplate-card .np-number {
+  font-size: clamp(18px, 1.6vw, 26px) !important;
+}
+
+.studio-split-row .custom-select {
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+.studio-np-prod-info {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  height: 38px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+  padding: 0 12px !important;
+  background: var(--studio-input-bg) !important;
+  border: 1px solid var(--studio-input-border) !important;
+  border-radius: 6px !important;
+  color: var(--studio-text-muted) !important;
+  font-size: 12px !important;
+  box-sizing: border-box !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+}
+
+.studio-np-prod-info strong {
+  color: var(--studio-accent-cyan) !important;
+  font-weight: 700 !important;
+}

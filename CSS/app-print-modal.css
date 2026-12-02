@@ -711,7 +711,7 @@
 #appPrintSafetyModalOverlay {
   position: fixed;
   inset: 0;
-  z-index: 1000050;
+  z-index: 2147483640;
   background: rgba(6, 10, 19, 0.88);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);

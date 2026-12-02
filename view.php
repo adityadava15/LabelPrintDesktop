@@ -43,7 +43,8 @@ if (isset($_GET['action']) && $_GET['action'] === 'download_wo_txt') {
     $downloadWo = trim((string) ($_GET['wo'] ?? ''));
     if ($downloadWo !== '') {
         $safeWo = $koneksi->real_escape_string($downloadWo);
-        $res = $koneksi->query("SELECT nomor FROM {$pcbNumberTable} WHERE wo='$safeWo' ORDER BY id ASC");
+        $downloadTable = ($menu === 'nameplate') ? 'nameplate_nomor_barcode' : $pcbNumberTable;
+        $res = $koneksi->query("SELECT nomor FROM {$downloadTable} WHERE wo='$safeWo' ORDER BY id ASC");
         if ($res && $res->num_rows > 0) {
             $filename = preg_replace('/[\\/:*?"<>|]/', '_', $downloadWo) . '.txt';
             header('Content-Type: text/plain; charset=utf-8');
@@ -554,8 +555,8 @@ unset($_SESSION['setting_msg']);
 // Ambil daftar WO unik dari batch aktif
 $woList = mysqli_query($koneksi, "SELECT DISTINCT wo FROM {$pcbBatchTable} ORDER BY wo ASC");
 $selectedWO = isset($_REQUEST['wo']) ? (string) $_REQUEST['wo'] : '';
-$selectedWONameplate = isset($_GET['wo_np']) ? $_GET['wo_np'] : '';
-$selectedBatchIdNameplate = isset($_GET['batch_id_np']) && $_GET['batch_id_np'] !== '' ? (int) $_GET['batch_id_np'] : null;
+$selectedWONameplate = isset($_REQUEST['wo_np']) ? trim((string) $_REQUEST['wo_np']) : '';
+$selectedBatchIdNameplate = isset($_REQUEST['batch_id_np']) && $_REQUEST['batch_id_np'] !== '' ? (int) $_REQUEST['batch_id_np'] : null;
 $productionDateNameplate = isset($_REQUEST['prod_date_np']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $_REQUEST['prod_date_np'])
     ? $_REQUEST['prod_date_np']
     : date('Y-m-d');
@@ -1070,10 +1071,58 @@ if (isset($_POST['finish']) && !empty($_POST['wo_selected'])) {
     $msgFinish = "WO $wo sudah dihapus!";
 }
 
-// ====== NAMEPLATE UPLOAD + SPLIT (ADMIN) ======
+// ====== NAMEPLATE UPLOAD (RANGE & FILE) + SPLIT (ADMIN) ======
 $msgNameplateUpload = '';
-if (isset($_POST['upload_nameplate'])) {
-    $woNameplate = $koneksi->real_escape_string(trim($_POST['wo_nameplate']));
+$lastWoInputNp = '';
+$lastStartInputNp = '';
+$lastEndInputNp = '';
+
+if (isset($_POST['upload_range_nameplate'])) {
+    $rawWoNp = trim((string) ($_POST['wo_nameplate'] ?? ''));
+    $startNumberNp = trim((string) ($_POST['start_number_np'] ?? ''));
+    $endNumberNp = trim((string) ($_POST['end_number_np'] ?? ''));
+    $lastWoInputNp = $rawWoNp;
+    $lastStartInputNp = $startNumberNp;
+    $lastEndInputNp = $endNumberNp;
+
+    if ($rawWoNp === '' || $startNumberNp === '' || $endNumberNp === '') {
+        $msgNameplateUpload = "WO Number, Nomor Awal, dan Nomor Akhir wajib diisi.";
+    } else {
+        $rangeInfoNp = parseBarcodeRange($startNumberNp, $endNumberNp);
+        if (!$rangeInfoNp['success']) {
+            $msgNameplateUpload = $rangeInfoNp['error'];
+        } else {
+            $prefixNp = $rangeInfoNp['prefix'];
+            $currNp = $rangeInfoNp['start_num'];
+            $endNp = $rangeInfoNp['end_num'];
+            $padLenNp = $rangeInfoNp['pad_len'];
+            $totalCountNp = $rangeInfoNp['count'];
+            $safeWoNp = $koneksi->real_escape_string($rawWoNp);
+
+            $batchValuesNp = [];
+            while (bccomp($currNp, $endNp) <= 0) {
+                $numStrNp = $prefixNp . str_pad($currNp, $padLenNp, '0', STR_PAD_LEFT);
+                $safeNumNp = $koneksi->real_escape_string($numStrNp);
+                $batchValuesNp[] = "('$safeNumNp', '$safeWoNp')";
+
+                if (count($batchValuesNp) >= 1000) {
+                    $koneksi->query("INSERT INTO nameplate_nomor_barcode (nomor, wo) VALUES " . implode(',', $batchValuesNp));
+                    $batchValuesNp = [];
+                }
+                $currNp = bcadd($currNp, '1');
+            }
+            if (!empty($batchValuesNp)) {
+                $koneksi->query("INSERT INTO nameplate_nomor_barcode (nomor, wo) VALUES " . implode(',', $batchValuesNp));
+            }
+
+            $selectedWONameplate = $rawWoNp;
+            $downloadUrlNp = "view.php?menu=nameplate&action=download_wo_txt&wo=" . urlencode($rawWoNp);
+            $msgNameplateUpload = "Upload range nameplate berhasil untuk WO: <strong>" . htmlspecialchars($rawWoNp) . "</strong> (" . number_format((float) $totalCountNp, 0, ',', '.') . " nomor dimasukkan ke database). <a href=\"" . htmlspecialchars($downloadUrlNp) . "\" class=\"btn-download-link\" style=\"display: inline-block; margin-left: 10px; padding: 4px 12px; background: #123968; color: #fff; border-radius: 999px; text-decoration: none; font-size: 12px; font-weight: bold;\">&#128190; Download TXT</a>";
+        }
+    }
+} elseif (isset($_POST['upload_nameplate'])) {
+    $rawWoNpUpload = trim((string) ($_POST['wo_nameplate'] ?? ''));
+    $woNameplate = $koneksi->real_escape_string($rawWoNpUpload);
     $fileNameplateTmp = isset($_FILES['file_nameplate']['tmp_name']) ? $_FILES['file_nameplate']['tmp_name'] : '';
     $fileNameplateOriginal = isset($_FILES['file_nameplate']['name']) ? $_FILES['file_nameplate']['name'] : '';
     $fileExtNameplate = strtolower(pathinfo((string) $fileNameplateOriginal, PATHINFO_EXTENSION));
@@ -1084,19 +1133,28 @@ if (isset($_POST['upload_nameplate'])) {
         } else {
             $numbersFromFile = readNameplateUploadNumbers($fileNameplateTmp, $fileNameplateOriginal);
             $insertedCount = 0;
+            $batchValuesNp = [];
             foreach ($numbersFromFile as $nomorRaw) {
                 $nomor = trim((string) $nomorRaw);
                 if ($nomor === '') {
                     continue;
                 }
                 $safeNomor = $koneksi->real_escape_string($nomor);
-                if ($koneksi->query("INSERT INTO nameplate_nomor_barcode (nomor, wo) VALUES ('$safeNomor', '$woNameplate')")) {
-                    $insertedCount++;
+                $batchValuesNp[] = "('$safeNomor', '$woNameplate')";
+                $insertedCount++;
+                if (count($batchValuesNp) >= 1000) {
+                    $koneksi->query("INSERT INTO nameplate_nomor_barcode (nomor, wo) VALUES " . implode(',', $batchValuesNp));
+                    $batchValuesNp = [];
                 }
+            }
+            if (!empty($batchValuesNp)) {
+                $koneksi->query("INSERT INTO nameplate_nomor_barcode (nomor, wo) VALUES " . implode(',', $batchValuesNp));
             }
 
             if ($insertedCount > 0) {
-                $msgNameplateUpload = "Upload nameplate berhasil untuk WO: $woNameplate ($insertedCount nomor).";
+                $selectedWONameplate = $rawWoNpUpload;
+                $downloadUrlNp = "view.php?menu=nameplate&action=download_wo_txt&wo=" . urlencode($rawWoNpUpload);
+                $msgNameplateUpload = "Upload file nameplate berhasil untuk WO: <strong>" . htmlspecialchars($rawWoNpUpload) . "</strong> (" . number_format($insertedCount, 0, ',', '.') . " nomor). <a href=\"" . htmlspecialchars($downloadUrlNp) . "\" class=\"btn-download-link\" style=\"display: inline-block; margin-left: 10px; padding: 4px 12px; background: #123968; color: #fff; border-radius: 999px; text-decoration: none; font-size: 12px; font-weight: bold;\">&#128190; Download TXT</a>";
             } else {
                 $msgNameplateUpload = "Tidak ada data nomor yang terbaca dari file nameplate.";
             }
@@ -1108,37 +1166,52 @@ if (isset($_POST['upload_nameplate'])) {
 
 $msgNameplateSplit = '';
 if (isset($_POST['split_nameplate']) && !empty($_POST['wo_selected_np'])) {
-    $woNp = $koneksi->real_escape_string($_POST['wo_selected_np']);
+    $rawWoNpSel = trim((string) $_POST['wo_selected_np']);
+    $woNp = $koneksi->real_escape_string($rawWoNpSel);
+    $selectedWONameplate = $rawWoNpSel;
+
     $idsNp = [];
     $resultNp = $koneksi->query("SELECT id FROM nameplate_nomor_barcode WHERE wo='$woNp' AND batch_id IS NULL ORDER BY id ASC");
     while ($resultNp && $rowNp = $resultNp->fetch_assoc()) {
         $idsNp[] = (int) $rowNp['id'];
     }
 
-    $batchSizeNp = 1000;
-    $batchNumNp = 1;
-    for ($i = 0; $i < count($idsNp); $i += $batchSizeNp) {
-        $namaBatchNp = "Batch $batchNumNp - $woNp";
-        $koneksi->query("INSERT INTO nameplate_batch (nama_batch, wo) VALUES ('$namaBatchNp', '$woNp')");
-        $batchIdNp = $koneksi->insert_id;
-        if ($batchIdNp > 0) {
-            $chunkNp = array_slice($idsNp, $i, $batchSizeNp);
-            if (!empty($chunkNp)) {
-                $inNp = implode(',', array_map('intval', $chunkNp));
-                $koneksi->query("UPDATE nameplate_nomor_barcode SET batch_id=$batchIdNp WHERE id IN ($inNp)");
+    if (empty($idsNp)) {
+        $msgNameplateSplit = "Seluruh nomor pada WO Nameplate $rawWoNpSel sudah terbagi ke dalam batch.";
+    } else {
+        $existingBatchCntRes = $koneksi->query("SELECT COUNT(*) AS cnt FROM nameplate_batch WHERE wo='$woNp'");
+        $existingBatchCntRow = $existingBatchCntRes ? $existingBatchCntRes->fetch_assoc() : ['cnt' => 0];
+        $batchNumNp = ((int) ($existingBatchCntRow['cnt'] ?? 0)) + 1;
+        $batchSizeNp = 1000;
+
+        for ($i = 0; $i < count($idsNp); $i += $batchSizeNp) {
+            $namaBatchNp = "Batch $batchNumNp - $woNp";
+            $koneksi->query("INSERT INTO nameplate_batch (nama_batch, wo) VALUES ('$namaBatchNp', '$woNp')");
+            $batchIdNp = $koneksi->insert_id;
+            if ($batchIdNp > 0) {
+                $chunkNp = array_slice($idsNp, $i, $batchSizeNp);
+                if (!empty($chunkNp)) {
+                    $inNp = implode(',', array_map('intval', $chunkNp));
+                    $koneksi->query("UPDATE nameplate_nomor_barcode SET batch_id=$batchIdNp WHERE id IN ($inNp)");
+                }
             }
+            $batchNumNp++;
         }
-        $batchNumNp++;
+        $msgNameplateSplit = "WO Nameplate $rawWoNpSel berhasil di-split per 1000 nomor!";
     }
-    $msgNameplateSplit = "WO Nameplate $woNp berhasil di-split per 1000 nomor.";
 }
 
 $msgNameplateFinish = '';
 if (isset($_POST['finish_nameplate']) && !empty($_POST['wo_selected_np'])) {
-    $woNp = $koneksi->real_escape_string($_POST['wo_selected_np']);
+    $rawWoNpDel = trim((string) $_POST['wo_selected_np']);
+    $woNp = $koneksi->real_escape_string($rawWoNpDel);
     $koneksi->query("DELETE FROM nameplate_nomor_barcode WHERE wo='$woNp'");
     $koneksi->query("DELETE FROM nameplate_batch WHERE wo='$woNp'");
-    $msgNameplateFinish = "WO Nameplate $woNp sudah dihapus.";
+    if ($selectedWONameplate === $rawWoNpDel) {
+        $selectedWONameplate = '';
+        $selectedBatchIdNameplate = null;
+    }
+    $msgNameplateFinish = "WO Nameplate $rawWoNpDel sudah dihapus!";
 }
 
 $printScript = '';
@@ -1464,6 +1537,12 @@ if (isset($_POST['print_nameplate'])) {
     $batchMeta = $batchMetaRes ? $batchMetaRes->fetch_assoc() : null;
     $nameplateBatchName = $batchMeta ? $batchMeta['nama_batch'] : ('Batch ID ' . $batchIdNameplatePrint);
     $nameplateBatchWo = $batchMeta ? $batchMeta['wo'] : '';
+    if ($nameplateBatchWo !== '') {
+        $selectedWONameplate = $nameplateBatchWo;
+    }
+    if ($batchIdNameplatePrint > 0) {
+        $selectedBatchIdNameplate = $batchIdNameplatePrint;
+    }
 
     $nameplateRowsRes = $koneksi->query("SELECT nomor FROM nameplate_nomor_barcode WHERE batch_id=$batchIdNameplatePrint ORDER BY id ASC");
     $nameplateNumbersToPrint = [];
@@ -4506,101 +4585,174 @@ if ($recordType === 'nameplate') {
           })();
         </script>
       <?php elseif ($menu === 'nameplate'): ?>
-        <div class="topbar">
-          <h1>Print Nameplate Barcode</h1>
-          <p>Data WO Nameplate dipisah dari PCB. Upload dan split hanya tersedia untuk admin.</p>
-        </div>
+        <?php
+          $totalNpDisplayLabels = count($nameplateNumbers);
+        ?>
+        <div class="studio-grid-layout">
+          <!-- LEFT COLUMN: Card 1 (Input Range / Upload WO Nameplate) & Card 2 (Split & Batch Selection) -->
+          <div class="studio-col-left">
 
-        <div class="card">
-          <div class="step-title">
-            <span class="icon">1</span>
-            Upload File Nameplate
-          </div>
-          <form method="POST" enctype="multipart/form-data">
-            <label>WO Nameplate</label>
-            <input type="text" name="wo_nameplate" placeholder="Masukkan nomor WO Nameplate" required>
-            <label>File Number</label>
-            <div class="file-input">
-              <input type="file" name="file_nameplate" accept=".xlsx,.xls,.txt,.csv" required>
-              <button type="submit" name="upload_nameplate">Upload</button>
-            </div>
-            <?php if (!empty($msgNameplateUpload)): ?>
-              <p class="status-msg"><?= htmlspecialchars($msgNameplateUpload) ?></p>
-            <?php endif; ?>
-          </form>
-        </div>
-
-        <div class="card">
-          <div class="step-title">
-            <span class="icon">2</span>
-            Split Data Nameplate (1000 / batch)
-          </div>
-          <form method="POST">
-            <label>Select WO Nameplate</label>
-            <select name="wo_selected_np" required>
-              <option value="">Choose a work order</option>
-              <?php
-              $woNpRes = $koneksi->query("SELECT wo, COUNT(*) jml FROM nameplate_nomor_barcode WHERE wo IS NOT NULL GROUP BY wo ORDER BY wo");
-              while ($woNpRow = $woNpRes->fetch_assoc()) {
-                  $woNpVal = htmlspecialchars($woNpRow['wo']);
-                  echo "<option value='{$woNpVal}'>{$woNpVal} ({$woNpRow['jml']})</option>";
-              }
-              ?>
-            </select>
-            <div class="button-group">
-              <button type="submit" name="split_nameplate">Split 1000</button>
-              <button type="submit" name="finish_nameplate" onclick="return confirm('Yakin hapus WO Nameplate ini?')">Finish</button>
-            </div>
-            <?php if (!empty($msgNameplateSplit)): ?>
-              <p class="status-msg"><?= htmlspecialchars($msgNameplateSplit) ?></p>
-            <?php endif; ?>
-            <?php if (!empty($msgNameplateFinish)): ?>
-              <p class="status-msg"><?= htmlspecialchars($msgNameplateFinish) ?></p>
-            <?php endif; ?>
-          </form>
-        </div>
-
-        <div class="card dropdown-overlay-card">
-          <div class="step-title">
-            <span class="icon">3</span>
-            Pilih Work Order, Batch, dan Tanggal Produksi
-          </div>
-          <form method="GET">
-            <input type="hidden" name="menu" value="nameplate">
-            <div class="nameplate-controls">
-              <div>
-                <label>Work Order</label>
-                <select name="wo_np" onchange="this.form.submit()">
-                  <option value="">Choose a work order</option>
-                  <?php
-                  $woListNameplatePrint = mysqli_query($koneksi, "SELECT DISTINCT wo FROM nameplate_batch ORDER BY wo ASC");
-                  while ($woNp = mysqli_fetch_assoc($woListNameplatePrint)) {
-                  ?>
-                    <option value="<?= htmlspecialchars($woNp['wo']) ?>" <?= $selectedWONameplate === $woNp['wo'] ? 'selected' : '' ?>>
-                      <?= htmlspecialchars($woNp['wo']) ?>
-                    </option>
-                  <?php } ?>
-                </select>
+            <!-- CARD [1]: INPUT RANGE NOMOR WO -->
+            <div class="studio-card">
+              <div class="studio-card-title">
+                <span>[1] INPUT RANGE NOMOR WO</span>
               </div>
-              <div>
-                <label>Batch</label>
-                <select name="batch_id_np" onchange="this.form.submit()" <?= $selectedWONameplate === '' ? 'disabled' : '' ?>>
-                  <option value=""><?= $selectedWONameplate === '' ? 'Pilih Work Order dulu' : '-- Pilih Batch --' ?></option>
+
+              <!-- Mode Input Range -->
+              <div id="npRangeInputMode">
+                <form method="POST" id="npRangeForm">
+                  <input type="hidden" name="menu" value="nameplate">
+
+                  <div class="studio-form-group">
+                    <label class="studio-label" for="npRangeWo">WO Number</label>
+                    <input type="text" id="npRangeWo" name="wo_nameplate" class="studio-input" placeholder="WO Number" required value="<?= htmlspecialchars($lastWoInputNp ?? '') ?>">
+                  </div>
+
+                  <div class="studio-row-2col">
+                    <div class="studio-form-group">
+                      <label class="studio-label" for="npRangeStartNumber">Nomor Awal</label>
+                      <input type="text" id="npRangeStartNumber" name="start_number_np" class="studio-input" placeholder="Nomor Awal" required value="<?= htmlspecialchars($lastStartInputNp ?? '') ?>">
+                    </div>
+                    <div class="studio-form-group">
+                      <label class="studio-label" for="npRangeEndNumber">Nomor Akhir</label>
+                      <input type="text" id="npRangeEndNumber" name="end_number_np" class="studio-input" placeholder="Nomor Akhir" required value="<?= htmlspecialchars($lastEndInputNp ?? '') ?>">
+                    </div>
+                  </div>
+
+                  <!-- Action Buttons: Count, Quantity, Upload CSV/TXT, Download TXT -->
+                  <div class="studio-btn-row-4">
+                    <button type="button" id="btnCountRangeNp" class="studio-btn">Count</button>
+                    <button type="button" id="btnQuantityRangeNp" class="studio-btn" title="Quantity Hasil Hitung">
+                      <span id="npRangeCountText">Quantity</span>
+                    </button>
+                    <button type="submit" name="upload_range_nameplate" id="btnUploadRangeNp" class="studio-btn" title="Simpan Range ke Database">
+                      Upload CSV/TXT
+                    </button>
+                    <button type="button" id="btnDownloadTxtNp" class="studio-btn">Download TXT</button>
+                  </div>
+
+                  <div id="npRangeErrorMsg" style="display: none; margin-top: 10px; padding: 8px 12px; border-radius: 6px; font-size: 12px; color: #dc2626; background: rgba(220, 38, 38, 0.12); border: 1px solid rgba(220, 38, 38, 0.25);"></div>
+
+                  <div style="margin-top: 10px; font-size: 11px; color: var(--studio-text-muted);">
+                    <a href="javascript:void(0)" id="toggleToUploadFileNp" style="color: inherit; text-decoration: underline;">
+                      Atau upload file manual (.xlsx/.xls/.csv/.txt)
+                    </a>
+                  </div>
+                </form>
+              </div>
+
+              <!-- Mode Upload File Manual -->
+              <div id="npFileUploadMode" style="display: none; margin-top: 10px;">
+                <form method="POST" enctype="multipart/form-data">
+                  <input type="hidden" name="menu" value="nameplate">
+                  <div class="studio-form-group">
+                    <label class="studio-label">WO Number</label>
+                    <input type="text" name="wo_nameplate" class="studio-input" placeholder="WO Number" required>
+                  </div>
+                  <div class="studio-form-group">
+                    <label class="studio-label">Upload File (.xlsx / .xls / .csv / .txt)</label>
+                    <input type="file" name="file_nameplate" accept=".xlsx,.xls,.txt,.csv" class="studio-input" required style="padding: 6px;">
+                  </div>
+                  <div style="display: flex; gap: 8px; align-items: center; margin-top: 8px;">
+                    <button type="submit" name="upload_nameplate" class="studio-btn" style="background: var(--studio-primary); color: #fff; padding: 0 14px !important;">Upload File</button>
+                    <a href="javascript:void(0)" id="toggleToRangeInputNp" style="font-size: 11px; color: var(--studio-text-muted); text-decoration: underline;">
+                      &larr; Kembali ke Range
+                    </a>
+                  </div>
+                </form>
+              </div>
+
+              <?php if (!empty($msgNameplateUpload)): ?>
+                <div class="status-msg" style="margin-top: 10px; font-size: 12px;"><?= $msgNameplateUpload ?></div>
+              <?php endif; ?>
+            </div>
+
+            <!-- CARD [2]: SPLIT & BATCH SELECTION -->
+            <div class="studio-card">
+              <div class="studio-card-title">
+                <span>[2] SPLIT &amp; BATCH SELECTION</span>
+              </div>
+
+              <!-- Row 1: Select Work Order + Split + Finish -->
+              <form method="POST" id="npSplitForm">
+                <input type="hidden" name="menu" value="nameplate">
+                <div class="studio-form-group">
+                  <div class="studio-split-row">
+                    <select id="studioNpWoSelect" name="wo_selected_np" class="studio-select" required>
+                      <option value="">Select Work Order</option>
+                      <?php
+                      $woNpRes = $koneksi->query("SELECT wo, COUNT(*) jml FROM nameplate_nomor_barcode WHERE wo IS NOT NULL AND wo != '' GROUP BY wo ORDER BY wo ASC");
+                      while ($woNpRes && $woNpRow = $woNpRes->fetch_assoc()) {
+                          $woNpVal = htmlspecialchars($woNpRow['wo']);
+                          $selWoNp = ($selectedWONameplate === $woNpRow['wo']) ? 'selected' : '';
+                          echo "<option value='{$woNpVal}' {$selWoNp}>{$woNpVal} ({$woNpRow['jml']})</option>";
+                      }
+                      ?>
+                    </select>
+                    <button type="submit" name="split_nameplate" id="btnSplitNpWo" class="studio-btn studio-btn-split" title="Split 1000 nomor per batch">Split</button>
+                    <button type="submit" name="finish_nameplate" class="studio-btn studio-btn-finish" onclick="return confirm('Yakin hapus seluruh data WO Nameplate ini?')">Finish</button>
+                  </div>
+                </div>
+
+                <?php if (!empty($msgNameplateSplit)): ?>
+                  <p class="status-msg" style="font-size: 12px; margin-top: 6px;"><?= htmlspecialchars($msgNameplateSplit) ?></p>
+                <?php endif; ?>
+                <?php if (!empty($msgNameplateFinish)): ?>
+                  <p class="status-msg" style="font-size: 12px; margin-top: 6px;"><?= htmlspecialchars($msgNameplateFinish) ?></p>
+                <?php endif; ?>
+              </form>
+
+              <?php
+              $loadingId = 'npSplitLoadingScreen';
+              $loadingLabel = 'Memproses Split Nomor Nameplate...';
+              $autoHideOnLoad = false;
+              $loadingHidden = true;
+              include __DIR__ . '/loading-swirling.php';
+              ?>
+              <script>
+                (function () {
+                  var splitForm = document.getElementById("npSplitForm");
+                  var splitBtn = document.getElementById("btnSplitNpWo");
+                  var loader = document.getElementById("npSplitLoadingScreen");
+                  if (!splitForm || !splitBtn || !loader) return;
+
+                  var isSplitAction = false;
+                  splitBtn.addEventListener("click", function () {
+                    isSplitAction = true;
+                  });
+
+                  splitForm.addEventListener("submit", function (e) {
+                    var submitter = e.submitter || null;
+                    var triggeredBySplit = submitter ? (submitter === splitBtn || submitter.name === "split_nameplate") : isSplitAction;
+                    if (triggeredBySplit) {
+                      loader.classList.remove("is-hidden");
+                    }
+                    isSplitAction = false;
+                  });
+
+                  window.addEventListener("pageshow", function () {
+                    loader.classList.add("is-hidden");
+                  });
+                })();
+              </script>
+
+              <!-- Row 2: Select Batch -->
+              <div class="studio-form-group" style="margin-top: 12px; margin-bottom: 0;">
+                <label class="studio-label">Select Batch</label>
+                <select id="studioNpBatchSelect" name="batch_id_np" class="studio-select" <?= empty($selectedWONameplate) ? 'disabled' : '' ?>>
+                  <option value=""><?= empty($selectedWONameplate) ? 'Select Batch' : '-- Select Batch --' ?></option>
                   <?php
-                  if ($selectedWONameplate !== '') {
-                      $batchNameplateQuery = "SELECT * FROM nameplate_batch";
+                  if (!empty($selectedWONameplate)) {
                       $safeWoNp = mysqli_real_escape_string($koneksi, $selectedWONameplate);
-                      $batchNameplateQuery .= " WHERE wo='$safeWoNp'";
-                      $batchNameplateQuery .= " ORDER BY id ASC";
-                      $batchNameplateList = mysqli_query($koneksi, $batchNameplateQuery);
-                      while ($batchNp = mysqli_fetch_assoc($batchNameplateList)) {
+                      $batchNameplateList = mysqli_query($koneksi, "SELECT * FROM nameplate_batch WHERE wo='$safeWoNp' ORDER BY id ASC");
+                      while ($batchNameplateList && $batchNp = mysqli_fetch_assoc($batchNameplateList)) {
                           $idNp = (int) $batchNp['id'];
                           $selNp = ($selectedBatchIdNameplate === $idNp) ? 'selected' : '';
                           $labelNp = htmlspecialchars($batchNp['nama_batch']);
                           $checkNpPrinted = $koneksi->query("SELECT COUNT(*) AS cnt FROM nameplate_log_print WHERE batch_id=$idNp");
                           $rowNpPrinted = $checkNpPrinted ? $checkNpPrinted->fetch_assoc() : ['cnt' => 0];
-                          if ((int) $rowNpPrinted['cnt'] > 0) {
-                              $labelNp .= ' (Sudah di-record)';
+                          if ((int) ($rowNpPrinted['cnt'] ?? 0) > 0) {
+                              $labelNp .= ' (Sudah Print)';
                           }
                           echo "<option value='{$idNp}' {$selNp}>{$labelNp}</option>";
                       }
@@ -4608,170 +4760,419 @@ if ($recordType === 'nameplate') {
                   ?>
                 </select>
               </div>
-              <div>
-                <label>Tanggal Produksi</label>
-                <input type="date" name="prod_date_np" value="<?= htmlspecialchars($productionDateNameplate) ?>" onchange="this.form.submit()">
-              </div>
-            </div>
-          </form>
-        </div>
 
-        <?php if ($selectedBatchIdNameplate): ?>
-          <div class="card">
-            <div class="step-title">
-              <span class="icon">4</span>
-              Preview Nameplate
+              <?php if (!empty($selectedWONameplate)): ?>
+                <div style="margin-top: 10px; display: flex; justify-content: flex-end;">
+                  <button type="button" onclick="openExcelExportModal('nameplate', '<?= htmlspecialchars($selectedWONameplate) ?>')" style="font-size: 11px; background: transparent; border: 1px solid var(--studio-card-border); color: var(--studio-text-muted); border-radius: 4px; padding: 4px 8px; cursor: pointer;">
+                    &#128196; Download Excel WO
+                  </button>
+                </div>
+              <?php endif; ?>
             </div>
-            <?php if (empty($nameplatePreviewNumbers)): ?>
-              <div class="placeholder">Data nomor untuk batch ini tidak ditemukan.</div>
-            <?php else: ?>
-              <div class="nameplate-preview-grid">
-                <?php foreach ($nameplatePreviewNumbers as $npIndex => $npNumber): ?>
-                  <?php
-                  $npSerialHtml = buildNameplateSerialSpans($npNumber);
-	                  $npQrPayload = 'PLN021900005020' . $nameplateYear2 . $npNumber;
-	                  ?>
-	                  <div class="nameplate-card">
-	                    <div class="np-body">
-	                      <div class="np-barcode">
-	                        <div class="np-meta">
-	                          <?= buildHdTextPlaceholder('np-meta-text', 'Produksi : ' . $nameplateProductionLabel) ?>
-	                        </div>
-	                        <svg id="np-preview-<?= $npIndex ?>"></svg>
-	                        <div class="np-number"><?= $npSerialHtml ?></div>
-	                      </div>
-	                      <div class="np-qr-wrap">
-	                        <?= buildHdTextPlaceholder('np-qr-label', 'Garansi 5 Tahun', 'right') ?>
-	                        <svg class="np-qr" data-qr="<?= htmlspecialchars($npQrPayload, ENT_QUOTES) ?>" aria-label="QR"></svg>
-	                      </div>
-	                    </div>
-	                  </div>
-                <?php endforeach; ?>
+
+          </div>
+
+          <!-- RIGHT COLUMN: PREVIEW NAMEPLATE BARCODE CANVAS & ACTIONS -->
+          <div class="studio-col-right">
+            <div class="studio-card studio-preview-card">
+              <div class="studio-preview-header">
+                <div class="studio-preview-title">PREVIEW BARCODE</div>
+                <div class="studio-preview-total" id="studioNpPreviewTotalText">
+                  Total: <?= $totalNpDisplayLabels > 0 ? $totalNpDisplayLabels : 1000 ?> Labels (<?= $isNameplateRecorded ? 'Sudah Di-Record' : 'Ready' ?>)
+                </div>
               </div>
 
-	              <?php if ($isNameplateRecorded): ?>
-	                <div class="warning-msg">Batch nameplate ini sudah di-record. Admin masih bisa print ulang jika diperlukan.</div>
-	              <?php endif; ?>
-	                <form id="nameplatePrintForm" method="POST" style="margin-top:14px;" data-is-recorded="<?= $isNameplateRecorded ? '1' : '0' ?>">
-	                  <input type="hidden" name="menu" value="<?= htmlspecialchars($menu) ?>">
-	                  <input type="hidden" name="print_nameplate" value="1">
-	                  <input type="hidden" name="batch_id_np" value="<?= (int) $selectedBatchIdNameplate ?>">
-	                  <input type="hidden" name="prod_date_np" value="<?= htmlspecialchars($productionDateNameplate) ?>">
-	                  <input type="hidden" name="record_nameplate" id="nameplateRecordChoice" value="0">
-	                  <button class="primary" type="button" id="nameplatePrintBtn">Print Nameplate Barcode</button>
-	                </form>
-	                <div id="nameplateConfirmModal" class="modal">
-	                  <div class="modal-content">
-	                    <h3 id="nameplateConfirmTitle">Konfirmasi Record</h3>
-	                    <p id="nameplateConfirmMessage">Record batch ini ke database sebelum cetak?</p>
-	                    <div class="modal-actions">
-	                      <button type="button" id="nameplateConfirmYes">Ya</button>
-	                      <button type="button" id="nameplateConfirmNo">Tidak</button>
+              <!-- Scrollable Canvas -->
+              <div class="studio-preview-canvas" id="studioPreviewCanvas">
+                <div class="nameplate-preview-grid studio-np-grid" id="studioNameplateGrid"></div>
+              </div>
+
+              <?php if ($selectedBatchIdNameplate && $isNameplateRecorded): ?>
+                <div style="margin-top: 10px; padding: 8px 12px; border-radius: 6px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fbbf24; font-size: 12px;">
+                  &#9888;&#65039; Batch nameplate ini sudah di-record. Admin tetap dapat melakukan print ulang jika diperlukan.
+                </div>
+              <?php endif; ?>
+
+              <!-- Form Print & Production Date Section -->
+              <form id="nameplatePrintForm" method="POST" data-is-recorded="<?= $isNameplateRecorded ? '1' : '0' ?>" style="margin-top: 12px;">
+                <input type="hidden" name="menu" value="nameplate">
+                <input type="hidden" name="wo_np" value="<?= htmlspecialchars($selectedWONameplate) ?>">
+                <input type="hidden" name="batch_id_np" value="<?= (int) ($selectedBatchIdNameplate ?? 0) ?>">
+                <input type="hidden" name="print_nameplate" value="1">
+                <input type="hidden" name="record_nameplate" id="nameplateRecordChoice" value="0">
+
+                <!-- Production Date Selection Row (Matching Custom Text Box on PCB Print) -->
+                <div class="studio-custom-text-box">
+                  <label class="studio-label" for="npProdDateInput" style="font-weight: 600; font-size: 12.5px; margin-bottom: 6px; color: var(--studio-text);">Tanggal Produksi</label>
+                  <div class="studio-custom-text-row">
+                    <div class="studio-np-prod-info">
+                      <span>Label: <strong id="npLiveProdLabel">Produksi : <?= htmlspecialchars($nameplateProductionLabel) ?></strong></span>
+                      <span>QR: <strong id="npLiveQrPrefix">PLN021900005020<?= htmlspecialchars($nameplateYear2) ?>...</strong></span>
                     </div>
+                    <input type="date" id="npProdDateInput" name="prod_date_np" class="studio-input" value="<?= htmlspecialchars($productionDateNameplate) ?>" required>
                   </div>
                 </div>
-                <script>
-                  (function () {
-                    var form = document.getElementById("nameplatePrintForm");
-                    var btn = document.getElementById("nameplatePrintBtn");
-	                    var modal = document.getElementById("nameplateConfirmModal");
-	                    var recordField = document.getElementById("nameplateRecordChoice");
-	                    var yesBtn = document.getElementById("nameplateConfirmYes");
-	                    var noBtn = document.getElementById("nameplateConfirmNo");
-	                    var modalTitle = document.getElementById("nameplateConfirmTitle");
-	                    var modalMessage = document.getElementById("nameplateConfirmMessage");
 
-	                    if (!form || !btn || !modal || !recordField || !yesBtn || !noBtn || !modalTitle || !modalMessage) {
-	                      return;
-	                    }
+                <!-- Bottom Actions Bar -->
+                <div class="studio-preview-actions">
+                  <button type="submit" id="btnStudioPrintNow" class="studio-btn-execute" <?= empty($selectedBatchIdNameplate) ? 'title="Pilih Batch Terlebih Dahulu"' : '' ?>>
+                    CETAK SEKARANG [Enter]
+                  </button>
+                  <button type="button" id="btnStudioCancel" class="studio-btn-action">
+                    Batal
+                  </button>
+                  <button type="button" id="btnStudioPrinterSettings" class="studio-btn-action">
+                    Pengaturan Printer [F12]
+                  </button>
+                </div>
 
-	                    function openModal() {
-	                      if (typeof form.reportValidity === "function" && !form.reportValidity()) {
-	                        return false;
-	                      }
-
-	                      var isRecorded = form.dataset.isRecorded === "1";
-	                      if (isRecorded) {
-	                        modalTitle.textContent = "Konfirmasi Print Ulang";
-	                        modalMessage.textContent = "Batch ini sudah print, yakin print ulang?";
-	                      } else {
-	                        modalTitle.textContent = "Konfirmasi Record";
-	                        modalMessage.textContent = "Record batch ini ke database sebelum cetak?";
-	                      }
-	                      modal.style.display = "block";
-	                      return true;
-	                    }
-
-                    btn.addEventListener("click", function () {
-                      openModal();
-                    });
-
-                    form.addEventListener("submit", function (event) {
-                      if (form.dataset.confirmed === "1") {
-                        return;
-                      }
-                      event.preventDefault();
-                      openModal();
-	                    });
-
-	                    yesBtn.addEventListener("click", function () {
-	                      var isRecorded = form.dataset.isRecorded === "1";
-	                      recordField.value = isRecorded ? "0" : "1";
-	                      modal.style.display = "none";
-	                      if (typeof window.showAppLoadingScreen === "function") {
-	                        window.showAppLoadingScreen("Menyiapkan pratinjau cetak...", "print");
-	                      }
-	                      form.dataset.confirmed = "1";
-	                      form.submit();
-	                    });
-
-	                    noBtn.addEventListener("click", function () {
-	                      var isRecorded = form.dataset.isRecorded === "1";
-	                      if (isRecorded) {
-	                        modal.style.display = "none";
-	                        return;
-	                      }
-	                      recordField.value = "0";
-	                      modal.style.display = "none";
-	                      if (typeof window.showAppLoadingScreen === "function") {
-	                        window.showAppLoadingScreen("Menyiapkan pratinjau cetak...", "print");
-	                      }
-	                      form.dataset.confirmed = "1";
-	                      form.submit();
-	                    });
-	                  })();
-	                </script>
-	              <p class="np-hint">Nomor ditampilkan dengan format: <strong>XX XXXX XXXX X</strong>. QR memakai isi: <strong>PLN021900005020 + tahun produksi(2 digit) + nomor barcode tanpa spasi</strong>.</p>
-
-              <script>
-                (function () {
-                  var npPreviewNumbers = <?= json_encode(array_values($nameplatePreviewNumbers)) ?>;
-	                  for (var i = 0; i < npPreviewNumbers.length; i++) {
-	                    JsBarcode("#np-preview-" + i, String(npPreviewNumbers[i]), {
-	                      format: "CODE128",
-	                      displayValue: false,
-	                      height: 42,
-	                      width: 3.0,
-	                      margin: 0
-	                    });
-	                  }
-		                  Array.prototype.forEach.call(document.querySelectorAll('svg[id^="np-preview-"]'), function (svg) {
-		                    svg.setAttribute("shape-rendering", "crispEdges");
-		                    svg.setAttribute("vector-effect", "non-scaling-stroke");
-		                  });
-		                  if (window.OfflineTextRenderer) {
-		                    window.OfflineTextRenderer.renderAll(document, ".hd-text[data-text]");
-		                  }
-		                  if (window.QRCodeRuntime) {
-		                    window.QRCodeRuntime.renderAll(document, ".np-qr[data-qr]");
-		                  } else if (window.OfflineQRCode) {
-	                    OfflineQRCode.renderAll(".np-qr[data-qr]");
-	                  }
-                })();
-              </script>
-            <?php endif; ?>
+                <!-- Hidden trigger button for studio-ui.js Enter shortcut -->
+                <button type="button" id="printBtn" style="display: none;">Print</button>
+              </form>
+            </div>
           </div>
-        <?php endif; ?>
+        </div>
+
+        <div id="nameplateConfirmModal" class="modal" style="display: none;">
+          <div class="modal-content">
+            <h3 id="nameplateConfirmTitle">Konfirmasi Record</h3>
+            <p id="nameplateConfirmMessage">Record batch ini ke database sebelum cetak?</p>
+            <div class="modal-actions">
+              <button type="button" id="nameplateConfirmYes">Ya</button>
+              <button type="button" id="nameplateConfirmNo">Tidak</button>
+            </div>
+          </div>
+        </div>
+
+        <script>
+          (function () {
+            // 1. Range Count & Toggle File Upload Logic (Card 1)
+            var startInput = document.getElementById("npRangeStartNumber");
+            var endInput = document.getElementById("npRangeEndNumber");
+            var woInput = document.getElementById("npRangeWo");
+            var countBtn = document.getElementById("btnCountRangeNp");
+            var qtyBtn = document.getElementById("btnQuantityRangeNp");
+            var qtyText = document.getElementById("npRangeCountText");
+            var downloadBtn = document.getElementById("btnDownloadTxtNp");
+            var errorBox = document.getElementById("npRangeErrorMsg");
+            var toggleToFile = document.getElementById("toggleToUploadFileNp");
+            var toggleToRange = document.getElementById("toggleToRangeInputNp");
+            var rangeMode = document.getElementById("npRangeInputMode");
+            var fileMode = document.getElementById("npFileUploadMode");
+
+            function parseNpClientRange() {
+              if (!startInput || !endInput) return { success: false, error: "Input range belum siap." };
+              var startVal = startInput.value.trim();
+              var endVal = endInput.value.trim();
+              if (!startVal || !endVal) {
+                return { success: false, error: "Nomor awal dan nomor akhir wajib diisi." };
+              }
+              var m1 = startVal.match(/^(.*?)(\d+)$/);
+              var m2 = endVal.match(/^(.*?)(\d+)$/);
+              if (!m1 || !m2) {
+                return { success: false, error: "Nomor awal dan akhir harus memiliki angka di belakangnya." };
+              }
+              if (m1[1] !== m2[1]) {
+                return { success: false, error: "Awalan (prefix) nomor awal dan akhir harus sama ('" + m1[1] + "' vs '" + m2[1] + "')." };
+              }
+              try {
+                var n1 = BigInt(m1[2]);
+                var n2 = BigInt(m2[2]);
+                if (n2 < n1) {
+                  return { success: false, error: "Nomor akhir harus lebih besar atau sama dengan nomor awal." };
+                }
+                var count = n2 - n1 + 1n;
+                var padLen = Math.max(m1[2].length, m2[2].length);
+                return { success: true, prefix: m1[1], n1: n1, n2: n2, count: count, padLen: padLen };
+              } catch (e) {
+                return { success: false, error: "Format range angka tidak valid." };
+              }
+            }
+
+            function doNpCount() {
+              var info = parseNpClientRange();
+              if (!info.success) {
+                if (qtyText) qtyText.textContent = "Quantity";
+                if (errorBox) {
+                  errorBox.textContent = info.error;
+                  errorBox.style.display = "block";
+                }
+                return null;
+              }
+              if (errorBox) errorBox.style.display = "none";
+              var countStr = info.count.toLocaleString("id-ID");
+              if (qtyText) qtyText.textContent = "Qty: " + countStr;
+              return info;
+            }
+
+            if (countBtn) countBtn.addEventListener("click", doNpCount);
+            if (qtyBtn) qtyBtn.addEventListener("click", doNpCount);
+            if (startInput) {
+              startInput.addEventListener("input", function () {
+                if (startInput.value && endInput && endInput.value) doNpCount();
+              });
+            }
+            if (endInput) {
+              endInput.addEventListener("input", function () {
+                if (endInput.value && startInput && startInput.value) doNpCount();
+              });
+            }
+            if (downloadBtn) {
+              downloadBtn.addEventListener("click", function () {
+                var info = doNpCount();
+                if (!info) return;
+                var lines = [];
+                for (var i = info.n1; i <= info.n2; i++) {
+                  var s = i.toString();
+                  while (s.length < info.padLen) s = "0" + s;
+                  lines.push(info.prefix + s);
+                }
+                var blob = new Blob([lines.join("\r\n") + "\r\n"], { type: "text/plain;charset=utf-8" });
+                var link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                var woVal = (woInput ? woInput.value.trim() : "") || "nameplate_range";
+                link.download = woVal.replace(/[\\/:*?\"<>|]/g, "_") + ".txt";
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(link.href);
+              });
+            }
+            if (toggleToFile && toggleToRange && rangeMode && fileMode) {
+              toggleToFile.addEventListener("click", function () {
+                rangeMode.style.display = "none";
+                fileMode.style.display = "block";
+              });
+              toggleToRange.addEventListener("click", function () {
+                fileMode.style.display = "none";
+                rangeMode.style.display = "block";
+              });
+            }
+
+            // 2. Progressive Nameplate Preview Rendering & Live Production Date Sync
+            var npActualList = <?= json_encode(array_values($nameplateNumbers)) ?>;
+            var sampleNpList = [
+              "86021800001", "86021800002", "86021800003", "86021800004",
+              "86021800005", "86021800006", "86021800007", "86021800008"
+            ];
+            var activeNpSource = (npActualList && npActualList.length > 0) ? npActualList : sampleNpList;
+            var gridEl = document.getElementById("studioNameplateGrid");
+            var canvasEl = document.getElementById("studioPreviewCanvas");
+            var prodDateInput = document.getElementById("npProdDateInput");
+            var liveProdLabelEl = document.getElementById("npLiveProdLabel");
+            var liveQrPrefixEl = document.getElementById("npLiveQrPrefix");
+            var renderedCount = 0;
+            var chunkSize = 24;
+
+            function escapeNpHtml(s) {
+              return String(s == null ? "" : s)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;");
+            }
+
+            function formatSerialSpans(raw) {
+              var digits = String(raw || "").replace(/\D+/g, "");
+              if (!digits) return "<span>" + escapeNpHtml(raw) + "</span>";
+              var groups = [2, 4, 4];
+              var parts = [];
+              var cursor = 0;
+              for (var g = 0; g < groups.length; g++) {
+                if (digits.length <= cursor) break;
+                parts.push(digits.substr(cursor, groups[g]));
+                cursor += groups[g];
+              }
+              if (digits.length > cursor) {
+                parts.push(digits.substr(cursor));
+              }
+              return parts.map(function (p) { return "<span>" + escapeNpHtml(p) + "</span>"; }).join("");
+            }
+
+            function getProdMeta() {
+              var val = (prodDateInput && prodDateInput.value) ? prodDateInput.value : "<?= htmlspecialchars($productionDateNameplate) ?>";
+              var m = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+              if (m) {
+                return { label: m[2] + "-" + m[1].slice(-2), year2: m[1].slice(-2) };
+              }
+              return { label: "<?= htmlspecialchars($nameplateProductionLabel) ?>", year2: "<?= htmlspecialchars($nameplateYear2) ?>" };
+            }
+
+            function appendNpChunk() {
+              if (!gridEl || renderedCount >= activeNpSource.length) return;
+              var meta = getProdMeta();
+              var endIdx = Math.min(renderedCount + chunkSize, activeNpSource.length);
+              var frag = document.createDocumentFragment();
+              var newCards = [];
+
+              for (var i = renderedCount; i < endIdx; i++) {
+                var num = String(activeNpSource[i]);
+                var qrPayload = "PLN021900005020" + meta.year2 + num;
+                var card = document.createElement("div");
+                card.className = "nameplate-card";
+                card.setAttribute("data-np-num", num);
+                card.innerHTML =
+                  '<div class="np-body">' +
+                    '<div class="np-barcode">' +
+                      '<div class="np-meta">' +
+                        '<div class="np-meta-text hd-text" data-align="left" data-text="Produksi : ' + escapeNpHtml(meta.label) + '"></div>' +
+                      '</div>' +
+                      '<svg id="np_studio_bc_' + i + '"></svg>' +
+                      '<div class="np-number">' + formatSerialSpans(num) + '</div>' +
+                    '</div>' +
+                    '<div class="np-qr-wrap">' +
+                      '<div class="np-qr-label hd-text" data-align="right" data-text="Garansi 5 Tahun"></div>' +
+                      '<svg class="np-qr" data-qr="' + escapeNpHtml(qrPayload) + '" aria-label="QR"></svg>' +
+                    '</div>' +
+                  '</div>';
+                frag.appendChild(card);
+                newCards.push({ idx: i, num: num, el: card });
+              }
+
+              gridEl.appendChild(frag);
+              renderedCount = endIdx;
+
+              for (var k = 0; k < newCards.length; k++) {
+                var item = newCards[k];
+                try {
+                  JsBarcode("#np_studio_bc_" + item.idx, item.num, {
+                    format: "CODE128",
+                    displayValue: false,
+                    height: 42,
+                    width: 3.0,
+                    margin: 0
+                  });
+                  var svgEl = document.getElementById("np_studio_bc_" + item.idx);
+                  if (svgEl) {
+                    svgEl.setAttribute("shape-rendering", "crispEdges");
+                    svgEl.setAttribute("vector-effect", "non-scaling-stroke");
+                  }
+                } catch (e) {}
+
+                if (window.OfflineTextRenderer && typeof window.OfflineTextRenderer.renderAll === "function") {
+                  window.OfflineTextRenderer.renderAll(item.el, ".hd-text[data-text]");
+                }
+                if (window.QRCodeRuntime && typeof window.QRCodeRuntime.renderAll === "function") {
+                  window.QRCodeRuntime.renderAll(item.el, ".np-qr[data-qr]");
+                } else if (window.OfflineQRCode && typeof window.OfflineQRCode.renderAll === "function") {
+                  window.OfflineQRCode.renderAll(".np-qr[data-qr]");
+                }
+              }
+            }
+
+            appendNpChunk();
+
+            if (canvasEl) {
+              canvasEl.addEventListener("scroll", function () {
+                if (renderedCount >= activeNpSource.length) return;
+                if (canvasEl.scrollTop + canvasEl.clientHeight >= canvasEl.scrollHeight - 180) {
+                  appendNpChunk();
+                }
+              });
+            }
+
+            if (prodDateInput) {
+              prodDateInput.addEventListener("change", function () {
+                var meta = getProdMeta();
+                if (liveProdLabelEl) liveProdLabelEl.textContent = "Produksi : " + meta.label;
+                if (liveQrPrefixEl) liveQrPrefixEl.textContent = "PLN021900005020" + meta.year2 + "...";
+                if (!gridEl) return;
+                gridEl.querySelectorAll(".nameplate-card").forEach(function (card) {
+                  var num = card.getAttribute("data-np-num") || "";
+                  var metaTextEl = card.querySelector(".np-meta-text");
+                  if (metaTextEl) {
+                    metaTextEl.setAttribute("data-text", "Produksi : " + meta.label);
+                  }
+                  var qrEl = card.querySelector(".np-qr");
+                  if (qrEl) {
+                    qrEl.setAttribute("data-qr", "PLN021900005020" + meta.year2 + num);
+                  }
+                });
+                if (window.OfflineTextRenderer && typeof window.OfflineTextRenderer.renderAll === "function") {
+                  window.OfflineTextRenderer.renderAll(gridEl, ".np-meta-text[data-text]");
+                }
+                if (window.QRCodeRuntime && typeof window.QRCodeRuntime.renderAll === "function") {
+                  window.QRCodeRuntime.renderAll(gridEl, ".np-qr[data-qr]");
+                }
+              });
+            }
+
+            // 3. Print Dialog & Record Modal Flow (Matching PCB Barcode Print Flow)
+            var printForm = document.getElementById("nameplatePrintForm");
+            var printBtn = document.getElementById("printBtn");
+            var studioPrintBtn = document.getElementById("btnStudioPrintNow");
+            var modal = document.getElementById("nameplateConfirmModal");
+            var recordField = document.getElementById("nameplateRecordChoice");
+            var yesBtn = document.getElementById("nameplateConfirmYes");
+            var noBtn = document.getElementById("nameplateConfirmNo");
+            var modalTitle = document.getElementById("nameplateConfirmTitle");
+            var modalMessage = document.getElementById("nameplateConfirmMessage");
+
+            function triggerNpPrintFlow(e) {
+              if (e && e.preventDefault) e.preventDefault();
+              if (!printForm) return;
+              var batchId = printForm.querySelector("input[name='batch_id_np']").value;
+              if (!batchId || batchId === "0") {
+                alert("Silakan pilih Work Order dan Batch Nameplate terlebih dahulu sebelum mencetak.");
+                var batchSelect = document.getElementById("studioNpBatchSelect");
+                if (batchSelect) batchSelect.focus();
+                return;
+              }
+              if (typeof printForm.reportValidity === "function" && !printForm.reportValidity()) {
+                return;
+              }
+              var isRecorded = printForm.dataset.isRecorded === "1";
+              if (modalTitle && modalMessage) {
+                if (isRecorded) {
+                  modalTitle.textContent = "Konfirmasi Print Ulang";
+                  modalMessage.textContent = "Batch nameplate ini sudah di-record, yakin print ulang?";
+                } else {
+                  modalTitle.textContent = "Konfirmasi Record";
+                  modalMessage.textContent = "Record batch ini ke database sebelum cetak?";
+                }
+              }
+              if (modal) {
+                modal.style.display = "block";
+              } else {
+                if (typeof window.showAppLoadingScreen === "function") {
+                  window.showAppLoadingScreen("Menyiapkan pratinjau cetak...", "print");
+                }
+                printForm.submit();
+              }
+            }
+
+            if (studioPrintBtn) studioPrintBtn.addEventListener("click", triggerNpPrintFlow);
+            if (printBtn) printBtn.addEventListener("click", triggerNpPrintFlow);
+
+            if (yesBtn && recordField && printForm) {
+              yesBtn.addEventListener("click", function () {
+                var isRecorded = printForm.dataset.isRecorded === "1";
+                recordField.value = isRecorded ? "0" : "1";
+                modal.style.display = "none";
+                if (typeof window.showAppLoadingScreen === "function") {
+                  window.showAppLoadingScreen("Menyiapkan pratinjau cetak...", "print");
+                }
+                printForm.submit();
+              });
+            }
+
+            if (noBtn && recordField && printForm) {
+              noBtn.addEventListener("click", function () {
+                var isRecorded = printForm.dataset.isRecorded === "1";
+                if (isRecorded) {
+                  modal.style.display = "none";
+                  return;
+                }
+                recordField.value = "0";
+                modal.style.display = "none";
+                if (typeof window.showAppLoadingScreen === "function") {
+                  window.showAppLoadingScreen("Menyiapkan pratinjau cetak...", "print");
+                }
+                printForm.submit();
+              });
+            }
+          })();
+        </script>
       <?php elseif ($menu === 'record'): ?>
         <div class="topbar">
           <h1>Record Print</h1>

@@ -6,8 +6,9 @@
 (function (global) {
   "use strict";
 
+  var DEFAULT_PREVIEW_ZOOM = 1.75;
   var currentConfig = null;
-  var currentZoom = 1.0;
+  var currentZoom = DEFAULT_PREVIEW_ZOOM;
   var overlayEl = null;
   var pagesContainerEl = null;
   var zoomValEl = null;
@@ -57,7 +58,7 @@
   function formatPrinterOptionLabel(p) {
     var isReady = !!p.is_ready;
     var isAppDef = isSamePrinterName(p.name, appDefaultPrinter);
-    var statusStr = isReady ? " (Ready)" : " [Offline]";
+    var statusStr = isReady ? " (Ready)" : (" [" + (p.status || "Offline") + "]");
     return (isAppDef ? "★ " : "") + p.name + statusStr + (isAppDef ? " — Default Software" : "");
   }
 
@@ -283,9 +284,9 @@
       '      </div>',
       '      <div class="app-print-zoom-controls">',
       '        <button type="button" class="app-print-zoom-btn" id="appPrintBtnZoomOut" title="Zoom Out (-)">-</button>',
-      '        <span class="app-print-zoom-val" id="appPrintZoomVal">100%</span>',
+      '        <span class="app-print-zoom-val" id="appPrintZoomVal">175%</span>',
       '        <button type="button" class="app-print-zoom-btn" id="appPrintBtnZoomIn" title="Zoom In (+)">+</button>',
-      '        <button type="button" class="app-print-zoom-btn" id="appPrintBtnZoomReset" style="width:auto;padding:0 8px;font-size:11px;" title="Reset Zoom">100%</button>',
+      '        <button type="button" class="app-print-zoom-btn" id="appPrintBtnZoomReset" style="width:auto;padding:0 8px;font-size:11px;" title="Reset Zoom Normal (175%)">175%</button>',
       '      </div>',
       '    </div>',
       '    <div class="app-print-canvas" id="appPrintCanvas">',
@@ -676,8 +677,8 @@
         if (btnLabel) btnLabel.textContent = "Cetak Langsung";
       }
 
-      // Reset zoom to 100% before onRender so OfflineTextRenderer measures true 1:1 dimensions
-      this.resetZoom();
+      // Set zoom temporarily to 100% (1:1) before onRender so OfflineTextRenderer measures true unscaled dimensions
+      this.setZoom(1.0);
 
       // Execute onRender hook for Barcodes, QR, HD text
       if (typeof currentConfig.onRender === "function") {
@@ -686,6 +687,13 @@
         } catch (err) {
           console.error("Error executing onRender in AppPrinter:", err);
         }
+      }
+
+      // Apply normal default view zoom (175% for print preview sheets, 100% for settings overview card)
+      this.resetZoom();
+      var canvasEl = document.getElementById("appPrintCanvas");
+      if (canvasEl) {
+        canvasEl.scrollTop = 0;
       }
 
       // Calculate initial pages
@@ -986,6 +994,7 @@
     print: function () {
       if (!currentConfig || isPrinting || activeSheetIndices.length === 0) return;
       isPrinting = true;
+      this.stopActiveJobWatchdog();
 
       var btn = document.getElementById("appPrintBtnExecute");
       var btnLabel = document.getElementById("appPrintBtnLabel");
@@ -1022,23 +1031,22 @@
       htmlParts.push("html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; width: 100% !important; }");
       htmlParts.push(customCss);
       htmlParts.push("@page { size: " + finalPageSize + "; margin: 0 !important; }");
-      htmlParts.push("@media print { .print-page, .page, .ev-sn-sticker { break-after: page; page-break-after: always; } .print-page:last-child, .page:last-child, .ev-sn-sticker:last-child { break-after: auto; page-break-after: auto; } }");
+      htmlParts.push("@media print { .print-page, .page, .ev-sn-sticker { overflow: hidden !important; break-inside: avoid; page-break-inside: avoid; break-after: page; page-break-after: always; } .print-page:last-child, .page:last-child, .ev-sn-sticker:last-child { break-after: auto !important; page-break-after: auto !important; } .page-number, .screen-btn-bar { display: none !important; } }");
       if (rotate180) {
         htmlParts.push("@media print { .page, .print-page, .ev-sn-sticker { transform: rotate(180deg) !important; transform-origin: center center !important; } }");
       }
       htmlParts.push("</style></head><body" + bodyClassAttr + ">");
 
+      var sheetHtmlList = [];
       var papers = pagesContainerEl.querySelectorAll(".app-print-sheet-paper");
-      for (var c = 0; c < copies; c++) {
-        for (var i = 0; i < activeSheetIndices.length; i++) {
-          var sheetIdx = activeSheetIndices[i];
-          if (papers && papers[sheetIdx]) {
-            htmlParts.push(papers[sheetIdx].innerHTML);
-          } else if (allSheets[sheetIdx]) {
-            htmlParts.push(allSheets[sheetIdx]);
-          }
+      for (var i = 0; i < activeSheetIndices.length; i++) {
+        var sheetIdx = activeSheetIndices[i];
+        var rawSheet = (papers && papers[sheetIdx]) ? papers[sheetIdx].innerHTML : (allSheets[sheetIdx] || "");
+        if (rawSheet) {
+          sheetHtmlList.push(rawSheet.replace(/<div[^>]*class=["'][^"']*page-number[^"']*["'][^>]*>[\s\S]*?<\/div>/gi, ""));
         }
       }
+      htmlParts.push(sheetHtmlList.join(""));
 
       htmlParts.push("</body></html>");
       var fullPrintHtml = htmlParts.join("\n");
@@ -1046,6 +1054,7 @@
       var fd = new FormData();
       fd.append("action", "direct_print");
       fd.append("printer", targetPrinterName);
+      fd.append("copies", String(copies));
       fd.append("html", fullPrintHtml);
 
       fetch("api_printers.php", { method: "POST", body: fd })
@@ -1063,16 +1072,17 @@
           }
 
           if (data && data.success) {
+            var totalPagesSent = data.pages || (activeSheetIndices.length * copies);
             if (btnLabel) {
-              btnLabel.textContent = "✓ Terkirim ke Printer (" + (data.pages || activeSheetIndices.length) + " hal)";
+              btnLabel.textContent = "✓ Terkirim ke Printer (" + totalPagesSent + " hal)";
             }
             var statusDesc = document.getElementById("appPrintPrinterStatusDesc");
             if (statusDesc) {
               statusDesc.className = "app-print-status-hint";
-              statusDesc.textContent = "✓ Perintah cetak dikirim ke: " + (data.printer || targetPrinterName) + " (Safety Guard Memantau...)";
+              statusDesc.textContent = "🛡️ Safety Guard aktif memantau cetakan di: " + (data.printer || targetPrinterName) + "...";
             }
-            // Pantau antrean selama proses cetak berlangsung: jika tombol Start/Pause dipijit atau printer mati di tengah jalan -> Auto-Cancel!
-            AppPrinter.startActiveJobWatchdog(data.printer || targetPrinterName, 14000);
+            // Pantau real-time status hardware printer & antrean hingga seluruh label fisik selesai keluar
+            AppPrinter.startActiveJobWatchdog(data.printer || targetPrinterName, totalPagesSent);
           } else {
             var errMsg = (data && data.error) ? data.error : "Gagal mengirim perintah cetak ke printer.";
             alert("Gagal Mencetak: " + errMsg);
@@ -1097,24 +1107,26 @@
     },
 
     /**
-     * Memantau antrean spooler & status hardware printer secara aktif selama job berjalan
+     * Memantau status hardware printer (ZPL ~HS / USB PnP) & antrean spooler secara real-time
+     * selama proses cetak fisik berlangsung (mendeteksi tombol Pause fisik maupun Printer Mati/Terputus).
      */
-    startActiveJobWatchdog: function (printerName, durationMs) {
+    startActiveJobWatchdog: function (printerName, totalPagesSent) {
       if (!printerName) return;
-      if (this._safetyWatchTimer) {
-        clearInterval(this._safetyWatchTimer);
-        this._safetyWatchTimer = null;
-      }
+      this.stopActiveJobWatchdog();
 
+      var pagesCount = Math.max(1, parseInt(totalPagesSent, 10) || 1);
       var startTime = Date.now();
-      var maxDuration = durationMs || 14000;
+      var maxDuration = Math.max(12000, Math.min(600000, (pagesCount * 1350) + 10000));
+      var fallbackMonitorMs = Math.max(7000, Math.min(300000, (pagesCount * 950) + 5000));
+      var minInitialGraceMs = Math.max(2800, Math.min(6000, pagesCount * 650 + 1800));
+      var emptyBufferSince = 0;
       var isChecking = false;
 
-      this._safetyWatchTimer = setInterval(function () {
+      function pollSafetyOnce() {
         if (isChecking) return;
-        if (Date.now() - startTime > maxDuration) {
-          clearInterval(AppPrinter._safetyWatchTimer);
-          AppPrinter._safetyWatchTimer = null;
+        var elapsed = Date.now() - startTime;
+        if (elapsed > maxDuration) {
+          AppPrinter.stopActiveJobWatchdog();
           return;
         }
 
@@ -1122,26 +1134,82 @@
         var fd = new FormData();
         fd.append("action", "safety_watch");
         fd.append("printer", printerName);
-        fd.append("active", "0");
+        fd.append("active", "1");
 
         fetch("api_printers.php", { method: "POST", body: fd })
           .then(function (r) { return r.json(); })
           .then(function (wData) {
             isChecking = false;
+            if (!AppPrinter._safetyWatchTimer && !AppPrinter._safetyWatchDelay) {
+              return;
+            }
+
             if (wData && wData.safety_triggered) {
-              clearInterval(AppPrinter._safetyWatchTimer);
-              AppPrinter._safetyWatchTimer = null;
+              AppPrinter.stopActiveJobWatchdog();
+              var statusErr = document.getElementById("appPrintPrinterStatusDesc");
+              if (statusErr) {
+                statusErr.className = "app-print-status-hint offline";
+                statusErr.textContent = "⛔ Safety Auto-Cancel: Job print telah dibatalkan otomatis.";
+              }
               AppPrinter.showSafetyWarningModal(wData);
-            } else if (wData && wData.active_jobs === 0 && (Date.now() - startTime > 3000)) {
-              // Semua halaman sudah selesai tercetak dengan aman
-              clearInterval(AppPrinter._safetyWatchTimer);
-              AppPrinter._safetyWatchTimer = null;
+              return;
+            }
+
+            if (!wData) return;
+
+            var nowElapsed = Date.now() - startTime;
+            var activeSpoolJobs = parseInt(wData.active_jobs, 10) || 0;
+            var bufferFormats = parseInt(wData.buffer_formats, 10) || 0;
+            var hasZebraTelemetry = !!wData.zebra_hs_ok;
+
+            if (activeSpoolJobs > 0 || bufferFormats > 0) {
+              emptyBufferSince = 0;
+              var statusActive = document.getElementById("appPrintPrinterStatusDesc");
+              if (statusActive && bufferFormats > 0) {
+                statusActive.className = "app-print-status-hint";
+                statusActive.textContent = "🛡️ Safety Guard aktif • Mencetak (" + bufferFormats + " antrean tersisa di memori printer)...";
+              }
+              return;
+            }
+
+            if (hasZebraTelemetry) {
+              if (!emptyBufferSince) {
+                emptyBufferSince = Date.now();
+              }
+              // Tunggu label terakhir benar-benar keluar dari printhead sebelum mengakhiri pemantauan
+              if (nowElapsed >= minInitialGraceMs && (Date.now() - emptyBufferSince) >= 2400) {
+                AppPrinter.stopActiveJobWatchdog();
+                var statusDone = document.getElementById("appPrintPrinterStatusDesc");
+                if (statusDone) {
+                  statusDone.className = "app-print-status-hint";
+                  statusDone.textContent = "✓ Seluruh label selesai tercetak dengan aman di: " + printerName;
+                }
+              }
+            } else if (activeSpoolJobs === 0 && nowElapsed >= fallbackMonitorMs) {
+              AppPrinter.stopActiveJobWatchdog();
             }
           })
           .catch(function () {
             isChecking = false;
           });
-      }, 650);
+      }
+
+      this._safetyWatchDelay = setTimeout(function () {
+        AppPrinter._safetyWatchDelay = null;
+        pollSafetyOnce();
+        AppPrinter._safetyWatchTimer = setInterval(pollSafetyOnce, 600);
+      }, 250);
+    },
+
+    stopActiveJobWatchdog: function () {
+      if (this._safetyWatchDelay) {
+        clearTimeout(this._safetyWatchDelay);
+        this._safetyWatchDelay = null;
+      }
+      if (this._safetyWatchTimer) {
+        clearInterval(this._safetyWatchTimer);
+        this._safetyWatchTimer = null;
+      }
     },
 
     /**
@@ -1294,6 +1362,9 @@
      * Menampilkan Pop-up Modal Warning ketika Safety Auto-Cancel membatalkan job print
      */
     showSafetyWarningModal: function (safetyData) {
+      if (typeof global.hideAppLoadingScreen === "function") {
+        global.hideAppLoadingScreen();
+      }
       var modal = this.ensureSafetyModalDOM();
       if (!modal) return;
 
@@ -1437,7 +1508,7 @@
     },
 
     setZoom: function (zoom) {
-      currentZoom = Math.min(2.5, Math.max(0.4, Math.round(zoom * 100) / 100));
+      currentZoom = Math.min(3.0, Math.max(0.4, Math.round(zoom * 100) / 100));
       this.updateZoomDisplay();
     },
 
@@ -1450,7 +1521,14 @@
     },
 
     resetZoom: function () {
-      this.setZoom(1.0);
+      var normalZoom = (allSheets && allSheets.length > 0) ? DEFAULT_PREVIEW_ZOOM : 1.0;
+      var resetBtn = document.getElementById("appPrintBtnZoomReset");
+      if (resetBtn) {
+        var pctLabel = Math.round(normalZoom * 100) + "%";
+        resetBtn.textContent = pctLabel;
+        resetBtn.title = "Reset Zoom Normal (" + pctLabel + ")";
+      }
+      this.setZoom(normalZoom);
     },
 
     updateZoomDisplay: function () {
