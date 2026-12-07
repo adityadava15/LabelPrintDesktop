@@ -25,11 +25,34 @@ $isOffline = false;
 $feedback = null;
 $feedbackType = 'error';
 
+$contentType = (string) ($_SERVER['CONTENT_TYPE'] ?? '');
+$httpAccept = (string) ($_SERVER['HTTP_ACCEPT'] ?? '');
+$isJsonBody = stripos($contentType, 'application/json') !== false;
+$isJsonRequest = $isJsonBody || stripos($httpAccept, 'application/json') !== false;
+
+function respondLoginJson($statusCode, array $payload) {
+    http_response_code($statusCode);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
-    $username = trim((string) ($_POST['username'] ?? ''));
-    $password = (string) ($_POST['password'] ?? '');
-    $remember = isset($_POST['remember']);
-    $isOffline = isset($_POST['offline_mode']);
+    if ($isJsonBody) {
+        $payload = json_decode((string) file_get_contents('php://input'), true);
+        if (!is_array($payload)) {
+            $payload = [];
+        }
+        $username = trim((string) ($payload['username'] ?? $payload['email'] ?? ''));
+        $password = (string) ($payload['password'] ?? '');
+        $remember = !empty($payload['remember']);
+        $isOffline = !empty($payload['offline_mode']) || (($payload['connectionMode'] ?? '') === 'offline');
+    } else {
+        $username = trim((string) ($_POST['username'] ?? $_POST['email'] ?? ''));
+        $password = (string) ($_POST['password'] ?? '');
+        $remember = isset($_POST['remember']);
+        $isOffline = isset($_POST['offline_mode']);
+    }
 
     if ($isOffline) {
         session_regenerate_id(true);
@@ -43,6 +66,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             clearRememberAuthCookies();
         }
 
+        if ($isJsonRequest) {
+            respondLoginJson(200, [
+                'success' => true,
+                'mode' => 'offline',
+                'user' => [
+                    'name' => 'Operator',
+                    'username' => 'Operator (Offline)',
+                    'role' => 'user'
+                ],
+                'redirectUrl' => 'userview.php?menu=custom'
+            ]);
+        }
+
         header("Location: userview.php?menu=custom");
         exit;
     }
@@ -50,6 +86,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     if ($username === '' || $password === '') {
         $feedback = 'Username dan password wajib diisi.';
         $feedbackType = 'error';
+        if ($isJsonRequest) {
+            respondLoginJson(400, ['success' => false, 'error' => $feedback]);
+        }
     } else {
         $activeHost = null;
         $dbErr = '';
@@ -61,6 +100,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 . ($dbErr !== '' ? ': ' . $dbErr : '.')
                 . ' Periksa pengaturan database di pojok kanan bawah atau aktifkan mode OFFLINE.';
             $feedbackType = 'error';
+            if ($isJsonRequest) {
+                respondLoginJson(503, ['success' => false, 'error' => $feedback]);
+            }
         } else {
             $user = null;
             $stmt = $conn->prepare("SELECT username, password, role FROM users WHERE username = ? LIMIT 1");
@@ -86,17 +128,36 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     clearRememberAuthCookies();
                 }
 
-                header("Location: " . getDashboardRedirectUrl());
+                $redirectUrl = getDashboardRedirectUrl();
+                if ($isJsonRequest) {
+                    respondLoginJson(200, [
+                        'success' => true,
+                        'mode' => 'database',
+                        'user' => [
+                            'name' => $user['username'],
+                            'username' => $user['username'],
+                            'role' => $user['role']
+                        ],
+                        'redirectUrl' => $redirectUrl
+                    ]);
+                }
+
+                header("Location: " . $redirectUrl);
                 exit;
             }
 
             $feedback = 'Username atau password salah!';
             $feedbackType = 'error';
+            if ($isJsonRequest) {
+                respondLoginJson(401, ['success' => false, 'error' => $feedback]);
+            }
         }
     }
 }
 
 $loginCssVer = file_exists(__DIR__ . '/CSS/login.css') ? filemtime(__DIR__ . '/CSS/login.css') : time();
+$loginJsVer = file_exists(__DIR__ . '/JS2/login.js') ? filemtime(__DIR__ . '/JS2/login.js') : time();
+$defaultGreeting = $username !== '' ? ('Halo ' . ucfirst($username)) : 'Halo Operator';
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -127,7 +188,7 @@ $loginCssVer = file_exists(__DIR__ . '/CSS/login.css') ? filemtime(__DIR__ . '/C
 
       <section class="login-card" aria-label="Form Login Print Barcode Studio">
         <div class="brand-panel">
-          <svg class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="181 402 1238 395" role="img" aria-label="Print Barcode Studio">
+          <svg id="brandLogo" class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="181 402 1238 395" role="img" aria-label="Print Barcode Studio">
             <g id="barcode-mark">
               <rect x="181" y="402" width="215" height="4.74" fill="#9F926F"/>
               <rect x="181" y="406.39" width="215" height="4.74" fill="#9C9C6C"/>
@@ -243,152 +304,147 @@ $loginCssVer = file_exists(__DIR__ . '/CSS/login.css') ? filemtime(__DIR__ . '/C
           </svg>
         </div>
 
-        <div class="form-panel">
-          <div class="form-wrapper">
-            <h1 class="form-title">Login</h1>
-            <p class="form-subtitle" id="formSubtitle">
-              <?= $isOffline ? 'Offline mode &mdash; Custom Print without database' : 'Sign in to your account' ?>
-            </p>
+        <div id="formPanel" class="form-panel" aria-live="polite" aria-busy="false">
+          <!-- State 1: Form View -->
+          <div class="panel-view form-view">
+            <div class="form-wrapper">
+              <h1 id="formTitle" class="form-title">Login</h1>
+              <p class="form-subtitle" id="formSubtitle">
+                <?= $isOffline ? 'Offline mode &mdash; Custom Print without database' : 'Sign in to your account' ?>
+              </p>
 
-            <?php if ($feedback !== null): ?>
-              <div class="form-alert<?= $feedbackType === 'info' ? ' is-info' : '' ?>" role="alert">
-                <?= htmlspecialchars($feedback, ENT_QUOTES, 'UTF-8') ?>
+              <div
+                id="formAlert"
+                class="form-alert<?= $feedbackType === 'info' ? ' is-info' : '' ?>"
+                role="alert"
+                <?= $feedback === null ? 'hidden' : '' ?>
+              ><?= $feedback !== null ? htmlspecialchars($feedback, ENT_QUOTES, 'UTF-8') : '' ?></div>
+
+              <div class="form-alert is-info" id="forgotAlert" role="status" hidden>
+                Hubungi Admin (menu <strong>Setting Sistem</strong>) untuk reset password akun Anda, atau <a href="Register1.php">daftar akun baru</a>.
               </div>
-            <?php endif; ?>
 
-            <div class="form-alert is-info" id="forgotAlert" role="status" hidden>
-              Hubungi Admin (menu <strong>Setting Sistem</strong>) untuk reset password akun Anda, atau <a href="Register1.php">daftar akun baru</a>.
+              <form method="post" action="Login1.php" data-auth-endpoint="Login1.php" id="loginForm" novalidate>
+                <label class="mode-toggle" title="Geser untuk memilih mode Online atau Offline" aria-label="Pilih mode koneksi Online atau Offline">
+                  <input
+                    class="mode-input"
+                    id="offlineModeToggle"
+                    type="checkbox"
+                    name="offline_mode"
+                    value="1"
+                    <?= $isOffline ? 'checked' : '' ?>
+                  >
+                  <span class="mode-track">
+                    <span class="mode-thumb" aria-hidden="true"></span>
+                    <span class="mode-label is-online">ONLINE</span>
+                    <span class="mode-label is-offline">OFFLINE</span>
+                  </span>
+                </label>
+
+                <div class="form-group">
+                  <label class="sr-only" for="username">Username</label>
+                  <input
+                    class="form-input"
+                    id="username"
+                    name="username"
+                    type="text"
+                    placeholder="<?= $isOffline ? 'Not required in offline mode' : 'Username' ?>"
+                    value="<?= htmlspecialchars($username, ENT_QUOTES, 'UTF-8') ?>"
+                    autocomplete="username"
+                    <?= $isOffline ? 'disabled' : 'required' ?>
+                  >
+                </div>
+
+                <div class="form-group">
+                  <label class="sr-only" for="password">Password</label>
+                  <input
+                    class="form-input"
+                    id="password"
+                    name="password"
+                    type="password"
+                    placeholder="<?= $isOffline ? 'Not required in offline mode' : 'Password' ?>"
+                    autocomplete="current-password"
+                    <?= $isOffline ? 'disabled' : 'required' ?>
+                  >
+                </div>
+
+                <label class="remember-row">
+                  <input
+                    id="rememberInput"
+                    class="remember-input"
+                    type="checkbox"
+                    name="remember"
+                    value="1"
+                    <?= $remember ? 'checked' : '' ?>
+                  >
+                  <span id="rememberText" class="remember-text">Keep me logged in</span>
+                </label>
+
+                <button class="btn-login" id="loginSubmitBtn" type="submit">
+                  <?= $isOffline ? 'Enter Offline Mode' : 'Log in' ?>
+                </button>
+                <a class="forgot-link<?= $isOffline ? ' is-disabled' : '' ?>" id="forgotLink" href="Register1.php">Forget password?</a>
+              </form>
             </div>
 
-            <form method="post" action="Login1.php" id="loginForm" novalidate>
-              <label class="mode-toggle" title="Geser untuk memilih mode Online atau Offline" aria-label="Pilih mode koneksi Online atau Offline">
-                <input
-                  class="mode-input"
-                  id="offlineModeToggle"
-                  type="checkbox"
-                  name="offline_mode"
-                  value="1"
-                  <?= $isOffline ? 'checked' : '' ?>
-                >
-                <span class="mode-track">
-                  <span class="mode-thumb" aria-hidden="true"></span>
-                  <span class="mode-label is-online">ONLINE</span>
-                  <span class="mode-label is-offline">OFFLINE</span>
-                </span>
-              </label>
-
-              <div class="form-group">
-                <label class="sr-only" for="username">Username</label>
-                <input
-                  class="form-input"
-                  id="username"
-                  name="username"
-                  type="text"
-                  placeholder="<?= $isOffline ? 'Not required in offline mode' : 'Username' ?>"
-                  value="<?= htmlspecialchars($username, ENT_QUOTES, 'UTF-8') ?>"
-                  autocomplete="username"
-                  <?= $isOffline ? 'disabled' : 'required' ?>
-                >
-              </div>
-
-              <div class="form-group">
-                <label class="sr-only" for="password">Password</label>
-                <input
-                  class="form-input"
-                  id="password"
-                  name="password"
-                  type="password"
-                  placeholder="<?= $isOffline ? 'Not required in offline mode' : 'Password' ?>"
-                  autocomplete="current-password"
-                  <?= $isOffline ? 'disabled' : 'required' ?>
-                >
-              </div>
-
-              <label class="remember-row">
-                <input
-                  class="remember-input"
-                  type="checkbox"
-                  name="remember"
-                  value="1"
-                  <?= $remember ? 'checked' : '' ?>
-                >
-                <span class="remember-text">Keep me logged in</span>
-              </label>
-
-              <button class="btn-login" id="loginSubmitBtn" type="submit">
-                <?= $isOffline ? 'Enter Offline Mode' : 'Log in' ?>
-              </button>
-              <a class="forgot-link<?= $isOffline ? ' is-disabled' : '' ?>" id="forgotLink" href="Register1.php">Forget password?</a>
-            </form>
+            <a id="settingsBtn" class="settings-btn" href="db_setup.php" title="Pengaturan Database" aria-label="Buka Pengaturan Database">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M14.18,16.31L15.42,17.27L14.85,18.63L13.30,18.39L11.79,19.90L12.03,21.45L10.67,22.02L9.71,20.78L7.49,20.78L6.53,22.02L5.17,21.45L5.41,19.90L3.90,18.39L2.35,18.63L1.78,17.27L3.02,16.31L3.02,14.09L1.78,13.13L2.35,11.77L3.90,12.01L5.41,10.50L5.17,8.95L6.53,8.38L7.49,9.62L9.71,9.62L10.67,8.38L12.03,8.95L11.79,10.50L13.30,12.01L14.85,11.77L15.42,13.13L14.18,14.09Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round"/>
+                <circle cx="8.6" cy="15.2" r="2.0" fill="none" stroke="currentColor" stroke-width="1.35"/>
+                <path d="M21.21,5.84L22.27,6.09L22.27,7.11L21.21,7.36L20.66,8.68L21.24,9.62L20.52,10.34L19.58,9.76L18.26,10.31L18.01,11.37L16.99,11.37L16.74,10.31L15.42,9.76L14.48,10.34L13.76,9.62L14.34,8.68L13.79,7.36L12.73,7.11L12.73,6.09L13.79,5.84L14.34,4.52L13.76,3.58L14.48,2.86L15.42,3.44L16.74,2.89L16.99,1.83L18.01,1.83L18.26,2.89L19.58,3.44L20.52,2.86L21.24,3.58L20.66,4.52Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round"/>
+                <circle cx="17.4" cy="6.6" r="1.05" fill="none" stroke="currentColor" stroke-width="1.35"/>
+              </svg>
+            </a>
           </div>
 
-          <a class="settings-btn" href="db_setup.php" title="Pengaturan Database" aria-label="Buka Pengaturan Database">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M14.18,16.31L15.42,17.27L14.85,18.63L13.30,18.39L11.79,19.90L12.03,21.45L10.67,22.02L9.71,20.78L7.49,20.78L6.53,22.02L5.17,21.45L5.41,19.90L3.90,18.39L2.35,18.63L1.78,17.27L3.02,16.31L3.02,14.09L1.78,13.13L2.35,11.77L3.90,12.01L5.41,10.50L5.17,8.95L6.53,8.38L7.49,9.62L9.71,9.62L10.67,8.38L12.03,8.95L11.79,10.50L13.30,12.01L14.85,11.77L15.42,13.13L14.18,14.09Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round"/>
-              <circle cx="8.6" cy="15.2" r="2.0" fill="none" stroke="currentColor" stroke-width="1.35"/>
-              <path d="M21.21,5.84L22.27,6.09L22.27,7.11L21.21,7.36L20.66,8.68L21.24,9.62L20.52,10.34L19.58,9.76L18.26,10.31L18.01,11.37L16.99,11.37L16.74,10.31L15.42,9.76L14.48,10.34L13.76,9.62L14.34,8.68L13.79,7.36L12.73,7.11L12.73,6.09L13.79,5.84L14.34,4.52L13.76,3.58L14.48,2.86L15.42,3.44L16.74,2.89L16.99,1.83L18.01,1.83L18.26,2.89L19.58,3.44L20.52,2.86L21.24,3.58L20.66,4.52Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round"/>
-              <circle cx="17.4" cy="6.6" r="1.05" fill="none" stroke="currentColor" stroke-width="1.35"/>
-            </svg>
-          </a>
+          <!-- State 2: Loading View (Right Panel - Login Interactive) -->
+          <div class="panel-view loading-view" role="status">
+            <div class="loading-stage">
+              <div class="spinner-wrap" aria-hidden="true">
+                <div class="spinner-glow"></div>
+                <svg class="spinner-svg" viewBox="0 0 80 80" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <circle cx="40" cy="40" r="32" stroke="#182F4D" stroke-width="5.5" />
+                  <circle cx="40" cy="40" r="21" stroke="#13263E" stroke-width="3.5" />
+                  <g class="spinner-rotor spinner-rotor--primary">
+                    <path
+                      d="M 17.37 17.37 A 32 32 0 0 1 70.07 29.05"
+                      stroke="#FD671A"
+                      stroke-width="5.5"
+                      stroke-linecap="round"
+                    />
+                  </g>
+                  <g class="spinner-rotor spinner-rotor--secondary">
+                    <path
+                      d="M 57.20 52.04 A 21 21 0 0 1 22.80 52.04"
+                      stroke="#D0DCE9"
+                      stroke-opacity="0.85"
+                      stroke-width="3.5"
+                      stroke-linecap="round"
+                    />
+                  </g>
+                  <circle class="spinner-core-dot" cx="40" cy="40" r="4" fill="#FD671A" fill-opacity="0.55" />
+                </svg>
+              </div>
+
+              <div class="loading-greeting-group">
+                <h2 id="loadingGreeting" class="loading-greeting"><?= htmlspecialchars($defaultGreeting, ENT_QUOTES, 'UTF-8') ?></h2>
+                <p id="loadingSubtitle" class="loading-subtitle">Memuat sesi login Anda...</p>
+              </div>
+
+              <div class="progress-pills" aria-hidden="true">
+                <span class="progress-pill is-active" data-pill-index="0"></span>
+                <span class="progress-pill" data-pill-index="1"></span>
+                <span class="progress-pill" data-pill-index="2"></span>
+              </div>
+            </div>
+
+            <button id="cancelLoadingBtn" class="btn-cancel-loading" type="button">Batalkan</button>
+          </div>
         </div>
       </section>
     </div>
   </main>
 
-  <script>
-    (function () {
-      var modeToggle = document.getElementById('offlineModeToggle');
-      var subtitleEl = document.getElementById('formSubtitle');
-      var usernameInput = document.getElementById('username');
-      var passwordInput = document.getElementById('password');
-      var submitBtn = document.getElementById('loginSubmitBtn');
-      var forgotLink = document.getElementById('forgotLink');
-      var forgotAlert = document.getElementById('forgotAlert');
-
-      function syncModeState() {
-        var isOffline = !!(modeToggle && modeToggle.checked);
-        if (subtitleEl) {
-          subtitleEl.textContent = isOffline
-            ? 'Offline mode \u2014 Custom Print without database'
-            : 'Sign in to your account';
-        }
-        if (usernameInput) {
-          usernameInput.disabled = isOffline;
-          usernameInput.required = !isOffline;
-          usernameInput.placeholder = isOffline ? 'Not required in offline mode' : 'Username';
-        }
-        if (passwordInput) {
-          passwordInput.disabled = isOffline;
-          passwordInput.required = !isOffline;
-          passwordInput.placeholder = isOffline ? 'Not required in offline mode' : 'Password';
-        }
-        if (submitBtn) {
-          submitBtn.textContent = isOffline ? 'Enter Offline Mode' : 'Log in';
-        }
-        if (forgotLink) {
-          forgotLink.classList.toggle('is-disabled', isOffline);
-          forgotLink.setAttribute('aria-disabled', isOffline ? 'true' : 'false');
-          if (isOffline && forgotAlert) {
-            forgotAlert.hidden = true;
-          }
-        }
-      }
-
-      if (modeToggle) {
-        modeToggle.addEventListener('change', syncModeState);
-        syncModeState();
-      }
-
-      if (forgotLink && forgotAlert) {
-        forgotLink.addEventListener('click', function (e) {
-          e.preventDefault();
-          if (modeToggle && modeToggle.checked) {
-            return;
-          }
-          forgotAlert.hidden = !forgotAlert.hidden;
-        });
-      }
-    })();
-  </script>
+  <script src="JS2/login.js?v=<?= $loginJsVer ?>"></script>
 </body>
 </html>

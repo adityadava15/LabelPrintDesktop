@@ -413,6 +413,7 @@ namespace PCBBarcodePrint
             public bool PaperOut;
             public bool HeadUp;
             public bool RibbonOut;
+            public bool OverTemp;
             public bool BufferFull;
             public bool PartialFormat;
             public int FormatsInBuffer;
@@ -669,7 +670,7 @@ namespace PCBBarcodePrint
          * Resolusi akurat status hardware fisik & jalur komunikasi langsung (USB symbolic path / TCP 9100)
          * untuk Zebra GK420t (ZDesigner v5/v8/v10) maupun printer lokal Windows lainnya.
          */
-        private static PrinterHardwareInfo ResolvePrinterHardwareInfo(string printerName, string serverName, string driverName, string portName)
+        private static PrinterHardwareInfo ResolvePrinterHardwareInfo(string printerName, string serverName, string driverName, string portName, bool hasActiveSpoolJobs = false)
         {
             PrinterHardwareInfo info = new PrinterHardwareInfo
             {
@@ -861,7 +862,12 @@ namespace PCBBarcodePrint
                             {
                                 info.TcpHost = host.Trim();
                                 info.TcpPort = tcpPort > 0 ? tcpPort : 9100;
-                                info.IsOnline = CheckTcpEndpointAlive(info.TcpHost, info.TcpPort, 350);
+                                // Jika spooler sedang memiliki job aktif pada port 9100, port mungkin sibuk (single-socket printer),
+                                // sehingga kegagalan koneksi paralel tidak boleh dianggap offline selama spooler tidak melaporkan offline.
+                                if (!hasActiveSpoolJobs)
+                                {
+                                    info.IsOnline = CheckTcpEndpointAlive(info.TcpHost, info.TcpPort, 350);
+                                }
                             }
                         }
                     }
@@ -960,8 +966,13 @@ namespace PCBBarcodePrint
                     if (w != WAIT_OBJECT_0)
                     {
                         CancelIo(hDevice);
-                        uint dummy;
-                        GetOverlappedResult(hDevice, pOv, out dummy, true);
+                        uint dummy = 0;
+                        if (GetOverlappedResult(hDevice, pOv, out dummy, true) && dummy > 0)
+                        {
+                            byte[] raced = new byte[dummy];
+                            Marshal.Copy(pBuf, raced, 0, (int)dummy);
+                            return raced;
+                        }
                         return null;
                     }
                     if (!GetOverlappedResult(hDevice, pOv, out readCount, false))
@@ -983,6 +994,65 @@ namespace PCBBarcodePrint
             }
         }
 
+        private static bool IsAsciiDigits(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] < '0' || s[i] > '9') return false;
+            }
+            return true;
+        }
+
+        private static bool IsBinaryFlag(string s)
+        {
+            return s == "0" || s == "1";
+        }
+
+        private static string[] TrimSplitCommaParts(string frame)
+        {
+            if (string.IsNullOrEmpty(frame)) return new string[0];
+            string[] raw = frame.Split(',');
+            for (int i = 0; i < raw.Length; i++)
+            {
+                raw[i] = raw[i].Trim();
+            }
+            return raw;
+        }
+
+        private static bool IsZebraHsFrame1(string[] parts)
+        {
+            if (parts == null || parts.Length < 11) return false;
+            return parts[0].Length == 3 && IsAsciiDigits(parts[0]) &&
+                   IsBinaryFlag(parts[1]) &&
+                   IsBinaryFlag(parts[2]) &&
+                   parts[3].Length == 4 && IsAsciiDigits(parts[3]) &&
+                   parts[4].Length == 3 && IsAsciiDigits(parts[4]) &&
+                   IsBinaryFlag(parts[5]) &&
+                   IsBinaryFlag(parts[6]) &&
+                   IsBinaryFlag(parts[7]) &&
+                   parts[8].Length == 3 && IsAsciiDigits(parts[8]) &&
+                   IsBinaryFlag(parts[9]) &&
+                   IsBinaryFlag(parts[10]) &&
+                   (parts.Length < 12 || IsBinaryFlag(parts[11]));
+        }
+
+        private static bool IsZebraHsFrame2(string[] parts)
+        {
+            if (parts == null || parts.Length < 11) return false;
+            return parts[0].Length == 3 && IsAsciiDigits(parts[0]) &&
+                   IsAsciiDigits(parts[1]) &&
+                   IsBinaryFlag(parts[2]) &&
+                   IsBinaryFlag(parts[3]) &&
+                   IsBinaryFlag(parts[4]) &&
+                   parts[5].Length == 1 && IsAsciiDigits(parts[5]) &&
+                   parts[6].Length == 1 && IsAsciiDigits(parts[6]) &&
+                   IsBinaryFlag(parts[7]) &&
+                   parts[8].Length == 8 && IsAsciiDigits(parts[8]) &&
+                   IsBinaryFlag(parts[9]) &&
+                   parts[10].Length == 3 && IsAsciiDigits(parts[10]);
+        }
+
         private static ZebraHsStatus ParseZebraHsResponse(string raw)
         {
             ZebraHsStatus st = new ZebraHsStatus();
@@ -996,42 +1066,121 @@ namespace PCBBarcodePrint
                 if (stx < 0) break;
                 int etx = raw.IndexOf('\x03', stx + 1);
                 if (etx < 0) break;
+
+                // Jika ada STX tambahan di antara stx..etx (karena ETX sebelumnya hilang), ambil STX paling akhir
+                int innerStx = raw.IndexOf('\x02', stx + 1);
+                while (innerStx >= 0 && innerStx < etx)
+                {
+                    stx = innerStx;
+                    innerStx = raw.IndexOf('\x02', stx + 1);
+                }
+
                 frames.Add(raw.Substring(stx + 1, etx - stx - 1).Trim());
                 searchIdx = etx + 1;
             }
 
-            if (frames.Count >= 1)
+            // Ambil pasangan Frame 1 terbaru dan Frame 2 setelahnya agar sisa frame lama tidak tercampur
+            string[] p0 = null;
+            string[] p1 = null;
+            int p0Index = -1;
+            for (int i = frames.Count - 1; i >= 0; i--)
             {
-                string[] p0 = frames[0].Split(',');
-                if (p0.Length >= 8)
+                string[] parts = TrimSplitCommaParts(frames[i]);
+                if (IsZebraHsFrame1(parts))
                 {
-                    st.Valid = true;
-                    st.PaperOut = (p0[1].Trim() == "1");
-                    st.Paused = (p0[2].Trim() == "1");
-                    int fmtCount;
-                    if (int.TryParse(p0[4].Trim(), out fmtCount) && fmtCount >= 0)
-                    {
-                        st.FormatsInBuffer = fmtCount;
-                    }
-                    st.BufferFull = (p0[5].Trim() == "1");
-                    st.PartialFormat = (p0[7].Trim() == "1");
+                    p0 = parts;
+                    p0Index = i;
+                    break;
                 }
             }
 
-            if (frames.Count >= 2)
+            if (p0Index >= 0)
             {
-                string[] p1 = frames[1].Split(',');
-                if (p1.Length >= 8)
+                for (int j = p0Index + 1; j < frames.Count; j++)
                 {
-                    st.HeadUp = (p1[2].Trim() == "1");
-                    st.RibbonOut = (p1[3].Trim() == "1");
+                    string[] parts = TrimSplitCommaParts(frames[j]);
+                    if (IsZebraHsFrame2(parts))
+                    {
+                        p1 = parts;
+                        break;
+                    }
                 }
+            }
+
+            if (p0 != null)
+            {
+                st.Valid = true;
+                st.PaperOut = (p0[1] == "1");
+                st.Paused = (p0[2] == "1");
+                int fmtCount;
+                if (int.TryParse(p0[4], out fmtCount) && fmtCount >= 0)
+                {
+                    st.FormatsInBuffer = fmtCount;
+                }
+                st.BufferFull = (p0[5] == "1");
+                st.PartialFormat = (p0[7] == "1");
+                st.OverTemp = (p0.Length >= 12 && p0[11] == "1");
+            }
+
+            if (p1 != null)
+            {
+                st.HeadUp = (p1[2] == "1");
+                // Ribbon Out hanya relevan jika printer aktif dalam mode Thermal Transfer (q == "1")
+                bool thermalTransferMode = (p1[4] == "1");
+                st.RibbonOut = thermalTransferMode && (p1[3] == "1");
             }
 
             return st;
         }
 
-        private static string SendAndReceiveUsbHs(IntPtr hUsb, byte[] queryCmd, int totalReadMs)
+        private static bool ParseZebraHqesErrorStatus(string raw, out bool hasError, out bool hasMediaOut, out bool hasRibbonOut, out bool hasHeadOpen)
+        {
+            hasError = false;
+            hasMediaOut = false;
+            hasRibbonOut = false;
+            hasHeadOpen = false;
+            if (string.IsNullOrEmpty(raw)) return false;
+
+            string[] lines = raw.Replace("\x02", "").Replace("\x03", "").Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (!line.StartsWith("ERRORS:", StringComparison.OrdinalIgnoreCase)) continue;
+
+                string rest = line.Substring(7).Trim();
+                string[] tokens = rest.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (tokens.Length >= 3)
+                {
+                    string flagTok = tokens[0].Trim();
+                    string g2Hex = tokens[1].Trim();
+                    string g1Hex = tokens[2].Trim();
+                    uint g2Val, g1Val;
+                    if ((flagTok == "0" || flagTok == "1") &&
+                        uint.TryParse(g2Hex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out g2Val) &&
+                        uint.TryParse(g1Hex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out g1Val))
+                    {
+                        hasMediaOut = (g1Val & 0x00000001u) != 0;
+                        hasRibbonOut = (g1Val & 0x00000002u) != 0;
+                        hasHeadOpen = (g1Val & 0x00000004u) != 0;
+                        hasError = (flagTok == "1") || (g1Val != 0) || (g2Val != 0);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static void DrainUsbReadBuffer(IntPtr hUsb, int maxTotalMs)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < maxTotalMs)
+            {
+                byte[] junk = OverlappedReadBytes(hUsb, 512, 8);
+                if (junk == null || junk.Length == 0) break;
+            }
+        }
+
+        private static string SendAndReceiveUsbQuery(IntPtr hUsb, byte[] queryCmd, int totalReadMs, int targetEtxCount)
         {
             if (!OverlappedWriteBytes(hUsb, queryCmd, 140))
             {
@@ -1040,20 +1189,25 @@ namespace PCBBarcodePrint
 
             StringBuilder sb = new StringBuilder();
             Stopwatch sw = Stopwatch.StartNew();
+            Stopwatch sinceLastByte = new Stopwatch();
             int etxCount = 0;
 
-            while (sw.ElapsedMilliseconds < totalReadMs && etxCount < 2)
+            while (sw.ElapsedMilliseconds < totalReadMs && etxCount < targetEtxCount)
             {
                 int remain = totalReadMs - (int)sw.ElapsedMilliseconds;
-                if (remain < 10) break;
+                if (remain < 8) break;
 
-                byte[] chunk = OverlappedReadBytes(hUsb, 512, Math.Min(85, remain));
+                byte[] chunk = OverlappedReadBytes(hUsb, 512, Math.Min(65, remain));
                 if (chunk == null || chunk.Length == 0)
                 {
-                    if (sb.Length > 0) break;
+                    if (sb.Length > 0 && sinceLastByte.IsRunning && sinceLastByte.ElapsedMilliseconds >= 45)
+                    {
+                        break;
+                    }
                     continue;
                 }
 
+                sinceLastByte.Restart();
                 string s = Encoding.ASCII.GetString(chunk);
                 sb.Append(s);
                 for (int i = 0; i < s.Length; i++)
@@ -1069,7 +1223,7 @@ namespace PCBBarcodePrint
          * Membaca status real-time langsung dari CPU printer Zebra GK420t menggunakan perintah ZPL ~HS
          * (mendeteksi tombol Pause fisik, Cover/Head terbuka, Paper Out, Ribbon Out, dan sisa label di RAM).
          */
-        private static ZebraHsStatus QueryZebraHardwareStatus(PrinterHardwareInfo hw, out bool connectionLost)
+        private static ZebraHsStatus QueryZebraHardwareStatus(PrinterHardwareInfo hw, bool hasActiveSpoolJobs, out bool connectionLost)
         {
             connectionLost = false;
             ZebraHsStatus empty = new ZebraHsStatus();
@@ -1090,7 +1244,7 @@ namespace PCBBarcodePrint
                 if (hUsb == IntPtr.Zero || hUsb == INVALID_HANDLE_VALUE)
                 {
                     int err = Marshal.GetLastWin32Error();
-                    if (IsDeviceDisconnectedWin32Error(err))
+                    if (IsDeviceDisconnectedWin32Error(err) && !IsSymbolicDevicePresent(hw.UsbDevicePath))
                     {
                         connectionLost = true;
                     }
@@ -1099,16 +1253,21 @@ namespace PCBBarcodePrint
 
                 try
                 {
-                    // Kuras sisa byte lama jika ada (non-blocking 12ms)
-                    OverlappedReadBytes(hUsb, 512, 12);
+                    // Kuras tuntas sisa byte lama sebelum mengirim ~HS agar frame tidak tercampur
+                    DrainUsbReadBuffer(hUsb, 28);
 
-                    string raw = SendAndReceiveUsbHs(hUsb, Encoding.ASCII.GetBytes("~HS\r\n"), 140);
+                    string raw = SendAndReceiveUsbQuery(hUsb, Encoding.ASCII.GetBytes("~HS\r\n"), 200, 3);
                     ZebraHsStatus parsed = ParseZebraHsResponse(raw);
                     if (parsed.Valid) return parsed;
 
-                    // Fallback jika ZDesigner mengubah sementara ZPL control prefix ke DLE (0x10)
-                    string rawAlt = SendAndReceiveUsbHs(hUsb, new byte[] { 0x10, (byte)'H', (byte)'S', 0x0D, 0x0A }, 110);
-                    return ParseZebraHsResponse(rawAlt);
+                    // Fallback ke prefix DLE (0x10) hanya jika printer tidak merespons sama sekali dengan '~'
+                    if (raw.IndexOf('\x02') < 0)
+                    {
+                        DrainUsbReadBuffer(hUsb, 20);
+                        string rawAlt = SendAndReceiveUsbQuery(hUsb, new byte[] { 0x10, (byte)'H', (byte)'S', 0x0D, 0x0A }, 140, 3);
+                        return ParseZebraHsResponse(rawAlt);
+                    }
+                    return empty;
                 }
                 finally
                 {
@@ -1126,7 +1285,14 @@ namespace PCBBarcodePrint
                         IAsyncResult ar = client.BeginConnect(hw.TcpHost, hw.TcpPort, null, null);
                         if (!ar.AsyncWaitHandle.WaitOne(250) || !client.Connected)
                         {
-                            connectionLost = true;
+                            if (!hasActiveSpoolJobs)
+                            {
+                                Thread.Sleep(120);
+                                if (!CheckTcpEndpointAlive(hw.TcpHost, hw.TcpPort, 280))
+                                {
+                                    connectionLost = true;
+                                }
+                            }
                             return empty;
                         }
                         client.EndConnect(ar);
@@ -1136,11 +1302,24 @@ namespace PCBBarcodePrint
                         {
                             byte[] cmd = Encoding.ASCII.GetBytes("~HS\r\n");
                             ns.Write(cmd, 0, cmd.Length);
+                            StringBuilder sb = new StringBuilder();
                             byte[] buf = new byte[512];
-                            int r = ns.Read(buf, 0, buf.Length);
-                            if (r > 0)
+                            Stopwatch sw = Stopwatch.StartNew();
+                            int etxCount = 0;
+                            while (sw.ElapsedMilliseconds < 220 && etxCount < 3)
                             {
-                                return ParseZebraHsResponse(Encoding.ASCII.GetString(buf, 0, r));
+                                int r = ns.Read(buf, 0, buf.Length);
+                                if (r <= 0) break;
+                                string s = Encoding.ASCII.GetString(buf, 0, r);
+                                sb.Append(s);
+                                for (int i = 0; i < s.Length; i++)
+                                {
+                                    if (s[i] == '\x03') etxCount++;
+                                }
+                            }
+                            if (sb.Length > 0)
+                            {
+                                return ParseZebraHsResponse(sb.ToString());
                             }
                         }
                     }
@@ -1149,6 +1328,69 @@ namespace PCBBarcodePrint
             }
 
             return empty;
+        }
+
+        private static bool QueryZebraErrorStatus(PrinterHardwareInfo hw, out bool hasError, out bool hasMediaOut, out bool hasRibbonOut, out bool hasHeadOpen)
+        {
+            hasError = false;
+            hasMediaOut = false;
+            hasRibbonOut = false;
+            hasHeadOpen = false;
+            if (hw == null || !hw.IsZebra) return false;
+
+            if (!string.IsNullOrEmpty(hw.UsbDevicePath))
+            {
+                IntPtr hUsb = CreateFileW(
+                    hw.UsbDevicePath,
+                    GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    IntPtr.Zero,
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED,
+                    IntPtr.Zero);
+
+                if (hUsb == IntPtr.Zero || hUsb == INVALID_HANDLE_VALUE) return false;
+
+                try
+                {
+                    DrainUsbReadBuffer(hUsb, 20);
+                    string raw = SendAndReceiveUsbQuery(hUsb, Encoding.ASCII.GetBytes("~HQES\r\n"), 160, 1);
+                    return ParseZebraHqesErrorStatus(raw, out hasError, out hasMediaOut, out hasRibbonOut, out hasHeadOpen);
+                }
+                finally
+                {
+                    CloseHandle(hUsb);
+                }
+            }
+
+            if (!string.IsNullOrEmpty(hw.TcpHost) && hw.TcpPort > 0)
+            {
+                try
+                {
+                    using (TcpClient client = new TcpClient())
+                    {
+                        IAsyncResult ar = client.BeginConnect(hw.TcpHost, hw.TcpPort, null, null);
+                        if (!ar.AsyncWaitHandle.WaitOne(220) || !client.Connected) return false;
+                        client.EndConnect(ar);
+                        client.SendTimeout = 180;
+                        client.ReceiveTimeout = 180;
+                        using (NetworkStream ns = client.GetStream())
+                        {
+                            byte[] cmd = Encoding.ASCII.GetBytes("~HQES\r\n");
+                            ns.Write(cmd, 0, cmd.Length);
+                            byte[] buf = new byte[512];
+                            int r = ns.Read(buf, 0, buf.Length);
+                            if (r > 0)
+                            {
+                                return ParseZebraHqesErrorStatus(Encoding.ASCII.GetString(buf, 0, r), out hasError, out hasMediaOut, out hasRibbonOut, out hasHeadOpen);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return false;
         }
 
         private static bool SendRawPrinterBytes(string printerName, byte[] payload, int timeoutMs)
@@ -1377,6 +1619,127 @@ namespace PCBBarcodePrint
             }
         }
 
+        private static SafetyEvaluation ApplyOfflineEvaluation(SafetyEvaluation eval, string printerName, bool shouldEnforce, string reason)
+        {
+            eval.IsOnline = false;
+            if (shouldEnforce)
+            {
+                string jobNames;
+                int purged = PurgeOurJobsByName(printerName, out jobNames);
+                ClearJobTrackerFile();
+                eval.Triggered = true;
+                eval.SafetyCode = "PRINTER_OFFLINE";
+                eval.SafetyTitle = "PRINTER MATI / TIDAK TERDETEKSI — JOB PRINT DI-CANCEL OTOMATIS";
+                eval.Reason = reason;
+                eval.CancelledJobs = Math.Max(1, purged);
+                eval.CancelledJobNames = string.IsNullOrEmpty(jobNames) ? "PCB Barcode Print (Commanded Job)" : jobNames;
+            }
+            return eval;
+        }
+
+        private static SafetyEvaluation ApplyPausedOrStoppedEvaluation(
+            SafetyEvaluation eval,
+            string printerName,
+            PrinterHardwareInfo hw,
+            string reason,
+            bool shouldEnforce)
+        {
+            eval.IsPaused = true;
+            if (!shouldEnforce && eval.BufferFormats <= 0)
+            {
+                return eval;
+            }
+
+            string jobNames;
+            int purged = PurgeOurJobsByName(printerName, out jobNames);
+            CancelZebraHardwareBuffer(printerName, hw);
+            ClearJobTrackerFile();
+
+            int totalTerminated = Math.Max(1, purged);
+            string bufInfo = eval.BufferFormats > 0
+                ? (" (" + eval.BufferFormats + " antrean format di memori internal printer ikut dihapus bersih)")
+                : "";
+
+            eval.Triggered = true;
+            eval.SafetyCode = "PRINTER_PAUSED_OR_STOPPED";
+            eval.SafetyTitle = "PRINT TERHENTI (TOMBOL START/PAUSE PRINTER) — JOB DI-CANCEL OTOMATIS";
+            eval.Reason = reason + " pada printer '" + printerName + "'" + bufInfo + ". Seluruh job print di Windows Spooler maupun buffer memori internal printer telah di-cancel otomatis agar tidak terjadi duplikasi atau loncatan nomor seri barcode.";
+            eval.CancelledJobs = totalTerminated;
+            eval.CancelledJobNames = string.IsNullOrEmpty(jobNames)
+                ? (eval.BufferFormats > 0 ? ("PCB Barcode Print (" + eval.BufferFormats + " label di buffer printer dihapus)") : "PCB Barcode Print (Commanded Job)")
+                : jobNames;
+            eval.BufferFormats = 0;
+            return eval;
+        }
+
+        private static ZebraHsStatus ConfirmZebraFaultStatus(PrinterHardwareInfo hw, ZebraHsStatus first, bool hasActiveSpoolJobs, out bool connectionLost)
+        {
+            connectionLost = false;
+            bool firstSensorFault = first.HeadUp || first.PaperOut || first.RibbonOut || first.OverTemp;
+            Thread.Sleep(220);
+
+            ZebraHsStatus confirm = QueryZebraHardwareStatus(hw, hasActiveSpoolJobs, out connectionLost);
+            if (connectionLost) return confirm;
+
+            ZebraHsStatus result = first;
+            if (confirm.Valid)
+            {
+                result = confirm;
+            }
+            else
+            {
+                // Jika ~HS kedua timeout: untuk Pause murni coba satu kali lagi (printer Pause tetap merespons ~HS).
+                // Untuk HeadUp/PaperOut/RibbonOut/OverTemp, cek ~HQES (printer Zebra bisa menghentikan respons ~HS saat error keras).
+                bool hqesErr = false, hqesMedia = false, hqesRibbon = false, hqesHead = false;
+                bool hqesValid = firstSensorFault && QueryZebraErrorStatus(hw, out hqesErr, out hqesMedia, out hqesRibbon, out hqesHead);
+                if (hqesValid && !hqesErr)
+                {
+                    result.HeadUp = false;
+                    result.PaperOut = false;
+                    result.RibbonOut = false;
+                    result.OverTemp = false;
+                    result.Paused = false;
+                    return result;
+                }
+                if (!(hqesValid && hqesErr))
+                {
+                    Thread.Sleep(180);
+                    ZebraHsStatus retry = QueryZebraHardwareStatus(hw, hasActiveSpoolJobs, out connectionLost);
+                    if (connectionLost) return retry;
+                    if (retry.Valid)
+                    {
+                        result = retry;
+                    }
+                    else if (hasActiveSpoolJobs || !firstSensorFault)
+                    {
+                        // Jangan paksakan trigger hanya karena USB sibuk/timeout
+                        result.Paused = false;
+                        result.HeadUp = false;
+                        result.PaperOut = false;
+                        result.RibbonOut = false;
+                        result.OverTemp = false;
+                        result.Valid = false;
+                        return result;
+                    }
+                }
+            }
+
+            // Cross-check tambahan dengan ~HQES jika status sensor masih terindikasi error (bukan Pause murni)
+            if (result.Valid && !result.Paused && (result.HeadUp || result.PaperOut || result.RibbonOut || result.OverTemp))
+            {
+                bool hqesErr = false, hqesMedia = false, hqesRibbon = false, hqesHead = false;
+                if (QueryZebraErrorStatus(hw, out hqesErr, out hqesMedia, out hqesRibbon, out hqesHead) && !hqesErr)
+                {
+                    result.HeadUp = false;
+                    result.PaperOut = false;
+                    result.RibbonOut = false;
+                    result.OverTemp = false;
+                }
+            }
+
+            return result;
+        }
+
         /**
          * Mengevaluasi kondisi Safety Printer secara menyeluruh:
          * 1. Koneksi fisik USB PnP / Symbolic Link / Spooler (mendeteksi Printer Mati / Kabel Dicabut secara instan).
@@ -1384,7 +1747,7 @@ namespace PCBBarcodePrint
          * 3. Status hardware langsung Zebra GK420t via ZPL ~HS (mendeteksi tombol Pause fisik, Cover terbuka, Paper Out, Ribbon Out)
          *    sekaligus mengosongkan RAM internal 4MB printer Zebra dengan perintah ~JA saat terjadi Safety Cancel.
          */
-        private static SafetyEvaluation EvaluateAndEnforceSafety(string printerName, bool isActivePrintOrPreCheck)
+        private static SafetyEvaluation EvaluateAndEnforceSafety(string printerName, bool isActivePrintOrPreCheck, int expectedPages = 0)
         {
             SafetyEvaluation eval = new SafetyEvaluation
             {
@@ -1451,7 +1814,7 @@ namespace PCBBarcodePrint
                 ClosePrinter(hPrinter);
             }
 
-            PrinterHardwareInfo hw = ResolvePrinterHardwareInfo(printerName, pi.pServerName, pi.pDriverName, eval.PortName);
+            PrinterHardwareInfo hw = ResolvePrinterHardwareInfo(printerName, pi.pServerName, pi.pDriverName, eval.PortName, jobs.Count > 0);
             bool shouldEnforce = isActivePrintOrPreCheck || jobs.Count > 0;
 
             // --- CEK 1: PRINTER MATI / TIDAK TERDETEKSI (OFFLINE / POWER OFF / USB DISCONNECTED) ---
@@ -1471,21 +1834,8 @@ namespace PCBBarcodePrint
 
             if (spoolerOffline || jobOffline || !hw.IsOnline)
             {
-                eval.IsOnline = false;
-                if (shouldEnforce)
-                {
-                    string jobNames;
-                    int purged = PurgeOurJobsByName(printerName, out jobNames);
-                    ClearJobTrackerFile();
-                    eval.Triggered = true;
-                    eval.SafetyCode = "PRINTER_OFFLINE";
-                    eval.SafetyTitle = "PRINTER MATI / TIDAK TERDETEKSI — JOB PRINT DI-CANCEL OTOMATIS";
-                    eval.Reason = "Printer '" + printerName + "' terdeteksi MATI (Power OFF) atau koneksi terputus pada port " + (string.IsNullOrEmpty(eval.PortName) ? "USB" : eval.PortName) + ". Seluruh perintah cetak telah dibatalkan otomatis dari antrean agar tidak mencetak ulang saat printer menyala kembali.";
-                    eval.CancelledJobs = Math.Max(1, purged);
-                    eval.CancelledJobNames = string.IsNullOrEmpty(jobNames) ? "PCB Barcode Print (Commanded Job)" : jobNames;
-                    return eval;
-                }
-                return eval;
+                string offlineReason = "Printer '" + printerName + "' terdeteksi MATI (Power OFF) atau koneksi terputus pada port " + (string.IsNullOrEmpty(eval.PortName) ? "USB" : eval.PortName) + ". Seluruh perintah cetak telah dibatalkan otomatis dari antrean agar tidak mencetak ulang saat printer menyala kembali.";
+                return ApplyOfflineEvaluation(eval, printerName, shouldEnforce, offlineReason);
             }
 
             // --- CEK 2: STATUS PAUSE / INTERVENSI DARI WINDOWS SPOOLER ATAU JOB QUEUE ---
@@ -1534,10 +1884,10 @@ namespace PCBBarcodePrint
                     specificStopDetail = "Aliran cetak tertahan oleh tombol Start / Pause di printer (DEVICE_QUEUE_BLOCKED)";
                     break;
                 }
-                if ((j.Status & (JOB_STATUS_USER_INTERVENTION | JOB_STATUS_ERROR | JOB_STATUS_PAPEROUT | JOB_STATUS_RESTART)) != 0)
+                if ((j.Status & (JOB_STATUS_USER_INTERVENTION | JOB_STATUS_ERROR | JOB_STATUS_PAPEROUT)) != 0)
                 {
                     jobPausedOrStopped = true;
-                    specificStopDetail = "Proses cetak terhenti di printer (Tombol Pause/Start tertekan atau error media)";
+                    specificStopDetail = "Proses cetak terhenti di printer (Error printer atau label habis)";
                     break;
                 }
             }
@@ -1564,16 +1914,19 @@ namespace PCBBarcodePrint
             // Hitung durasi job tertahan di Spooler (jika masih ada job di Spooler)
             double jobStallElapsedSec = 0.0;
             bool spoolerStallTriggered = false;
+            string activeTrackerKey = "";
             if (jobs.Count > 0)
             {
                 JOB_INFO_1 topJob = jobs[0];
                 if ((topJob.Status & JOB_STATUS_SPOOLING) == 0)
                 {
+                    activeTrackerKey = (printerName ?? "").Trim().ToLowerInvariant() + "|" + topJob.JobId + "|" + topJob.PagesPrinted;
                     spoolerStallTriggered = CheckIfJobStalledByHardwarePause(
                         printerName,
                         topJob.JobId,
                         topJob.PagesPrinted,
                         topJob.TotalPages,
+                        expectedPages,
                         hw.IsZebra,
                         out jobStallElapsedSec
                     );
@@ -1585,79 +1938,103 @@ namespace PCBBarcodePrint
             }
 
             // --- CEK 3: DETEKSI HARDWARE REAL-TIME ZEBRA GK420t VIA ZPL ~HS (TOMBOL PAUSE FISIK, HEAD OPEN, PAPER/RIBBON OUT) ---
-            // Aman dijalankan ketika Spooler sudah selesai mentransfer paket ke RAM 4MB Zebra (jobs.Count == 0, terjadi <100ms)
-            // atau ketika job di Spooler sudah tertahan >= 2.0 detik.
-            if (hw.IsZebra && (jobs.Count == 0 || jobStallElapsedSec >= 2.0))
+            // Jalankan saat Spooler sudah selesai mentransfer paket ke RAM printer (jobs.Count == 0),
+            // atau saat job di Spooler belum berpindah >= 3.0 detik.
+            if (hw.IsZebra && (jobs.Count == 0 || jobStallElapsedSec >= 3.0))
             {
                 bool connLost;
-                ZebraHsStatus zst = QueryZebraHardwareStatus(hw, out connLost);
+                ZebraHsStatus zst = QueryZebraHardwareStatus(hw, jobs.Count > 0, out connLost);
                 if (connLost)
                 {
-                    eval.IsOnline = false;
-                    if (shouldEnforce)
-                    {
-                        string jobNames;
-                        int purged = PurgeOurJobsByName(printerName, out jobNames);
-                        ClearJobTrackerFile();
-                        eval.Triggered = true;
-                        eval.SafetyCode = "PRINTER_OFFLINE";
-                        eval.SafetyTitle = "PRINTER MATI / TIDAK TERDETEKSI — JOB PRINT DI-CANCEL OTOMATIS";
-                        eval.Reason = "Printer '" + printerName + "' terputus atau dimatikan (Power OFF) saat proses cetak berlangsung pada port " + (string.IsNullOrEmpty(eval.PortName) ? "USB" : eval.PortName) + ". Seluruh perintah cetak telah di-cancel otomatis.";
-                        eval.CancelledJobs = Math.Max(1, purged);
-                        eval.CancelledJobNames = string.IsNullOrEmpty(jobNames) ? "PCB Barcode Print (Commanded Job)" : jobNames;
-                        return eval;
-                    }
-                    return eval;
+                    string lostReason = "Printer '" + printerName + "' terputus atau dimatikan (Power OFF) saat proses cetak berlangsung pada port " + (string.IsNullOrEmpty(eval.PortName) ? "USB" : eval.PortName) + ". Seluruh perintah cetak telah di-cancel otomatis.";
+                    return ApplyOfflineEvaluation(eval, printerName, shouldEnforce, lostReason);
                 }
 
                 if (zst.Valid)
                 {
-                    eval.ZebraHsOk = true;
-                    eval.BufferFormats = zst.FormatsInBuffer + (zst.PartialFormat ? 1 : 0);
-
-                    if (zst.Paused || zst.HeadUp || zst.PaperOut || zst.RibbonOut)
+                    // Konfirmasi ganda untuk mencegah false positive dari kedipan sensor / paket transien saat streaming ZDesigner
+                    if (zst.Paused || zst.HeadUp || zst.PaperOut || zst.RibbonOut || zst.OverTemp)
                     {
-                        eval.IsPaused = true;
-                        string hwStopReason;
-                        if (zst.HeadUp)
+                        bool confirmConnLost;
+                        zst = ConfirmZebraFaultStatus(hw, zst, jobs.Count > 0, out confirmConnLost);
+                        if (confirmConnLost)
                         {
-                            hwStopReason = "Penutup atas (Printhead / Cover) printer terbuka (status Hardware Head-Up)";
+                            string lostReason = "Printer '" + printerName + "' terputus atau dimatikan (Power OFF) saat proses cetak berlangsung pada port " + (string.IsNullOrEmpty(eval.PortName) ? "USB" : eval.PortName) + ". Seluruh perintah cetak telah di-cancel otomatis.";
+                            return ApplyOfflineEvaluation(eval, printerName, shouldEnforce, lostReason);
                         }
-                        else if (zst.PaperOut)
+                    }
+
+                    if (zst.Valid)
+                    {
+                        eval.ZebraHsOk = true;
+                        eval.BufferFormats = zst.FormatsInBuffer + (zst.PartialFormat ? 1 : 0);
+
+                        if (zst.Paused || zst.HeadUp || zst.PaperOut || zst.RibbonOut || zst.OverTemp)
                         {
-                            hwStopReason = "Sensor label mendeteksi sticker habis atau tidak terbaca (status Hardware Paper Out / Pause)";
-                        }
-                        else if (zst.RibbonOut)
-                        {
-                            hwStopReason = "Sensor pita karbon mendeteksi Ribbon habis / putus (status Hardware Ribbon Out / Pause)";
+                            string hwStopReason;
+                            if (zst.HeadUp)
+                            {
+                                hwStopReason = "Penutup atas (Printhead / Cover) printer terbuka (status Hardware Head-Up)";
+                            }
+                            else if (zst.PaperOut)
+                            {
+                                hwStopReason = "Sensor label mendeteksi sticker habis / Out of Label (status Hardware Paper Out)";
+                            }
+                            else if (zst.RibbonOut)
+                            {
+                                hwStopReason = "Sensor pita karbon mendeteksi Ribbon habis / putus (status Hardware Ribbon Out)";
+                            }
+                            else if (zst.OverTemp)
+                            {
+                                hwStopReason = "Terdeteksi error anomali suhu Printhead terlalu panas (status Hardware Over-Temperature)";
+                            }
+                            else
+                            {
+                                hwStopReason = "Tombol fisik Start / Pause / Feed pada printer ditekan (status Hardware Pause aktif / lampu indikator berkedip)";
+                            }
+
+                            ApplyPausedOrStoppedEvaluation(eval, printerName, hw, hwStopReason, shouldEnforce);
+                            if (eval.Triggered) return eval;
                         }
                         else
                         {
-                            hwStopReason = "Tombol fisik Start / Pause / Feed pada printer ditekan (status Hardware Pause aktif / lampu indikator berkedip)";
+                            // Hardware Zebra secara eksplisit menjawab ~HS bahwa printer aktif normal (tidak Pause / tidak Error).
+                            // Jangan pernah membatalkan job secara salah hanya karena Spooler masih mengalirkan halaman!
+                            spoolerStallTriggered = false;
+                            if (!string.IsNullOrEmpty(activeTrackerKey))
+                            {
+                                RefreshJobTrackerTimestamp(activeTrackerKey);
+                            }
                         }
-
-                        if (shouldEnforce || eval.BufferFormats > 0)
+                    }
+                }
+                else
+                {
+                    // Bila ~HS timeout (printer Zebra sering menghentikan respons ~HS saat error keras), periksa ~HQES
+                    bool hqesErr = false, hqesMedia = false, hqesRibbon = false, hqesHead = false;
+                    if (QueryZebraErrorStatus(hw, out hqesErr, out hqesMedia, out hqesRibbon, out hqesHead))
+                    {
+                        if (hqesErr)
                         {
-                            string jobNames;
-                            int purged = PurgeOurJobsByName(printerName, out jobNames);
-                            CancelZebraHardwareBuffer(printerName, hw);
-                            ClearJobTrackerFile();
+                            string errDetail = hqesHead
+                                ? "Penutup atas (Printhead / Cover) printer terbuka (status ~HQES Head Open)"
+                                : (hqesMedia
+                                    ? "Sensor label mendeteksi sticker habis / Out of Label (status ~HQES Media Out)"
+                                    : (hqesRibbon
+                                        ? "Sensor pita karbon mendeteksi Ribbon habis / putus (status ~HQES Ribbon Out)"
+                                        : "Terdeteksi error anomali hardware pada printer Zebra (status ~HQES ERROR aktif)"));
 
-                            int totalTerminated = Math.Max(1, purged);
-                            string bufInfo = eval.BufferFormats > 0
-                                ? (" (" + eval.BufferFormats + " antrean format di memori internal printer ikut dihapus bersih)")
-                                : "";
-
-                            eval.Triggered = true;
-                            eval.SafetyCode = "PRINTER_PAUSED_OR_STOPPED";
-                            eval.SafetyTitle = "PRINT TERHENTI (TOMBOL START/PAUSE PRINTER) — JOB DI-CANCEL OTOMATIS";
-                            eval.Reason = hwStopReason + " pada printer '" + printerName + "'" + bufInfo + ". Seluruh job print di Windows Spooler maupun buffer memori internal printer telah di-cancel otomatis agar tidak terjadi duplikasi atau loncatan nomor seri barcode.";
-                            eval.CancelledJobs = totalTerminated;
-                            eval.CancelledJobNames = string.IsNullOrEmpty(jobNames)
-                                ? (eval.BufferFormats > 0 ? ("PCB Barcode Print (" + eval.BufferFormats + " label di buffer printer dihapus)") : "PCB Barcode Print (Commanded Job)")
-                                : jobNames;
-                            eval.BufferFormats = 0;
-                            return eval;
+                            ApplyPausedOrStoppedEvaluation(eval, printerName, hw, errDetail, shouldEnforce);
+                            if (eval.Triggered) return eval;
+                        }
+                        else
+                        {
+                            // Printer eksplisit menjawab ERRORS: 0 -> tidak ada error/anomaly, lanjutkan job!
+                            spoolerStallTriggered = false;
+                            if (!string.IsNullOrEmpty(activeTrackerKey))
+                            {
+                                RefreshJobTrackerTimestamp(activeTrackerKey);
+                            }
                         }
                     }
                 }
@@ -1704,7 +2081,18 @@ namespace PCBBarcodePrint
             catch { }
         }
 
-        private static bool CheckIfJobStalledByHardwarePause(string printerName, uint jobId, uint pagesPrinted, uint totalPages, bool isZebraUsb, out double elapsedSec)
+        private static void RefreshJobTrackerTimestamp(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            try
+            {
+                string f = GetJobTrackerFilePath();
+                File.WriteAllText(f, key + "^" + DateTime.UtcNow.Ticks.ToString());
+            }
+            catch { }
+        }
+
+        private static bool CheckIfJobStalledByHardwarePause(string printerName, uint jobId, uint pagesPrinted, uint totalPages, int expectedPages, bool isZebraUsb, out double elapsedSec)
         {
             elapsedSec = 0.0;
             try
@@ -1713,16 +2101,18 @@ namespace PCBBarcodePrint
                 long nowTicks = DateTime.UtcNow.Ticks;
                 string key = (printerName ?? "").Trim().ToLowerInvariant() + "|" + jobId + "|" + pagesPrinted;
 
-                // Pada Zebra GK420t (4MB RAM), batch <= 300 halaman (<900 KB) selalu terserap habis dari Spooler ke RAM printer
-                // dalam <0.5 detik jika printer normal. Jika tertahan di Spooler >= 4.2 detik, berarti port diblokir oleh Pause/Error.
+                // Banyak driver GDI (ZDesigner, Canon, Epson, dll.) tidak memperbarui PagesPrinted per lembar fisik
+                // dan menahan job di Windows Spooler selama proses cetak batch berjalan. Gunakan batas waktu realistis
+                // sesuai jumlah halaman agar pencetakan multi-halaman normal tidak pernah terhenti paksa.
+                uint effectivePages = Math.Max(1u, Math.Max(totalPages, (uint)Math.Max(0, expectedPages)));
                 double stallTimeoutSec;
-                if (isZebraUsb && totalPages <= 300)
+                if (isZebraUsb)
                 {
-                    stallTimeoutSec = 4.2;
+                    stallTimeoutSec = Math.Max(25.0, (effectivePages * 3.5) + 15.0);
                 }
                 else
                 {
-                    stallTimeoutSec = Math.Max(12.0, (Math.Max(1u, totalPages) * 0.95) + 6.0);
+                    stallTimeoutSec = Math.Max(35.0, (effectivePages * 5.0) + 20.0);
                 }
 
                 if (File.Exists(f))
@@ -2413,7 +2803,12 @@ namespace PCBBarcodePrint
             {
                 string watchPrinter = args[1];
                 bool activeWatch = (args.Length >= 3 && args[2] == "1");
-                SafetyEvaluation eval = EvaluateAndEnforceSafety(watchPrinter, activeWatch);
+                int expectedPages = 0;
+                if (args.Length >= 4)
+                {
+                    int.TryParse(args[3], out expectedPages);
+                }
+                SafetyEvaluation eval = EvaluateAndEnforceSafety(watchPrinter, activeWatch, expectedPages);
                 if (eval.Triggered)
                 {
                     Console.WriteLine(FormatSafetyJson(watchPrinter, eval));
@@ -2736,8 +3131,9 @@ namespace PCBBarcodePrint
                 // Cek cepat pasca-EndDoc: bila printer mati/terputus atau sudah Pause tepat saat job masuk
                 if (string.IsNullOrEmpty(outputFile))
                 {
+                    ClearJobTrackerFile();
                     Thread.Sleep(120);
-                    SafetyEvaluation postCheck = EvaluateAndEnforceSafety(printerName, true);
+                    SafetyEvaluation postCheck = EvaluateAndEnforceSafety(printerName, true, uniqueCount * copies);
                     if (postCheck.Triggered)
                     {
                         Console.WriteLine(FormatSafetyJson(printerName, postCheck));

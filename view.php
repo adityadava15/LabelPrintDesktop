@@ -9,7 +9,7 @@ if (!isset($_SESSION['username']) || $_SESSION['role'] !== 'admin') {
     exit;
 }
 
-$allowedMenus = ['pcb', 'ev_charger', 'ev_charger_sn', 'nameplate', 'record', 'custom', 'setting'];
+$allowedMenus = ['pcb', 'ev_charger', 'ev_charger_sn', 'machine_id', 'nameplate', 'record', 'custom', 'setting'];
 $requestedMenu = isset($_REQUEST['menu']) ? (string) $_REQUEST['menu'] : '';
 $menu = in_array($requestedMenu, $allowedMenus, true) ? $requestedMenu : 'pcb';
 $isEvChargerMenu = $menu === 'ev_charger';
@@ -17,6 +17,25 @@ $isEvChargerSnMenu = $menu === 'ev_charger_sn';
 
 // ====== KONEKSI ======
 require_once __DIR__ . '/db_config.php';
+
+// ====== AJAX SAVE MACHINE ID LOG HANDLER ======
+if (isset($_POST['action']) && $_POST['action'] === 'save_machine_id_log') {
+    header('Content-Type: application/json');
+    $totalPrinted = (int)($_POST['total_printed'] ?? 0);
+    $startId = $koneksi->real_escape_string(trim((string)($_POST['start_id'] ?? '')));
+    $endId = $koneksi->real_escape_string(trim((string)($_POST['end_id'] ?? '')));
+    $machineType = $koneksi->real_escape_string(trim((string)($_POST['machine_type'] ?? '')));
+    $machineBrand = $koneksi->real_escape_string(trim((string)($_POST['machine_brand'] ?? '')));
+    $prodDate = $koneksi->real_escape_string(trim((string)($_POST['prod_date'] ?? '')));
+    $username = isset($_SESSION['username']) ? $koneksi->real_escape_string($_SESSION['username']) : 'system';
+
+    if ($totalPrinted > 0) {
+        $koneksi->query("INSERT INTO machine_id_log_print (total_printed, start_id, end_id, machine_type, machine_brand, prod_date, printed_at, username)
+                         VALUES ($totalPrinted, '$startId', '$endId', '$machineType', '$machineBrand', '$prodDate', NOW(), '$username')");
+    }
+    echo json_encode(['success' => true]);
+    exit;
+}
 
 // ====== AJAX SAVE EV SN LOG HANDLER ======
 if (isset($_POST['action']) && $_POST['action'] === 'save_ev_sn_log') {
@@ -135,6 +154,20 @@ $koneksi->query(
         total_printed INT NOT NULL,
         start_sn VARCHAR(100) DEFAULT NULL,
         end_sn VARCHAR(100) DEFAULT NULL,
+        prod_date VARCHAR(100) DEFAULT NULL,
+        printed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        username VARCHAR(100) DEFAULT NULL,
+        INDEX idx_printed_at (printed_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+);
+$koneksi->query(
+    "CREATE TABLE IF NOT EXISTS machine_id_log_print (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        total_printed INT NOT NULL,
+        start_id VARCHAR(100) DEFAULT NULL,
+        end_id VARCHAR(100) DEFAULT NULL,
+        machine_type VARCHAR(150) DEFAULT NULL,
+        machine_brand VARCHAR(150) DEFAULT NULL,
         prod_date VARCHAR(100) DEFAULT NULL,
         printed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         username VARCHAR(100) DEFAULT NULL,
@@ -2034,6 +2067,18 @@ while ($evSnRecordRes && $recordRowSn = $evSnRecordRes->fetch_assoc()) {
     ];
 }
 
+$machineIdRecordRes = $koneksi->query("SELECT total_printed, start_id, end_id, machine_type, machine_brand, prod_date, printed_at, username FROM machine_id_log_print ORDER BY printed_at DESC LIMIT 200");
+$machineIdRecordRows = [];
+while ($machineIdRecordRes && $recordRowMch = $machineIdRecordRes->fetch_assoc()) {
+    $machineIdRecordRows[] = [
+        'nama_batch' => "ID Mesin ({$recordRowMch['total_printed']} pcs - {$recordRowMch['machine_type']} / {$recordRowMch['machine_brand']})",
+        'printed_at' => $recordRowMch['printed_at'],
+        'start_number' => $recordRowMch['start_id'],
+        'end_number' => $recordRowMch['end_id'],
+        'username' => $recordRowMch['username']
+    ];
+}
+
 if ($recordType === 'nameplate') {
     $activeRecordRows = $nameplateRecordRows;
     $activeRecordLabel = 'Nameplate';
@@ -2043,6 +2088,9 @@ if ($recordType === 'nameplate') {
 } elseif ($recordType === 'ev_charger_sn') {
     $activeRecordRows = $evSnRecordRows;
     $activeRecordLabel = 'SN EV Charger';
+} elseif ($recordType === 'machine_id') {
+    $activeRecordRows = $machineIdRecordRows;
+    $activeRecordLabel = 'ID Mesin';
 } else {
     $activeRecordRows = $pcbRecordRows;
     $activeRecordLabel = 'PCB';
@@ -3894,6 +3942,7 @@ if ($recordType === 'nameplate') {
       <a class="studio-nav-tab <?= ($menu === 'pcb') ? 'active' : '' ?>" href="view.php?menu=pcb">Print PCB Barcode</a>
       <a class="studio-nav-tab <?= ($menu === 'ev_charger') ? 'active' : '' ?>" href="view.php?menu=ev_charger">EV Charge</a>
       <a class="studio-nav-tab <?= ($menu === 'ev_charger_sn') ? 'active' : '' ?>" href="view.php?menu=ev_charger_sn">Print SN EV Charge</a>
+      <a class="studio-nav-tab <?= ($menu === 'machine_id') ? 'active' : '' ?>" href="view.php?menu=machine_id">Print ID Mesin</a>
       <a class="studio-nav-tab <?= ($menu === 'nameplate') ? 'active' : '' ?>" href="view.php?menu=nameplate">Print Nameplate</a>
       <a class="studio-nav-tab <?= ($menu === 'record') ? 'active' : '' ?>" href="view.php?menu=record">Record Print</a>
       <a class="studio-nav-tab <?= ($menu === 'custom') ? 'active' : '' ?>" href="view.php?menu=custom">Custom Print</a>
@@ -5209,6 +5258,7 @@ if ($recordType === 'nameplate') {
                 <option value="nameplate" <?= $recordType === 'nameplate' ? 'selected' : '' ?>>Record Nameplate</option>
                 <option value="ev_charger" <?= $recordType === 'ev_charger' ? 'selected' : '' ?>>Record EV Charger</option>
                 <option value="ev_charger_sn" <?= $recordType === 'ev_charger_sn' ? 'selected' : '' ?>>Record SN EV Charger</option>
+                <option value="machine_id" <?= $recordType === 'machine_id' ? 'selected' : '' ?>>Record ID Mesin</option>
               </select>
             </div>
           </form>
@@ -5657,6 +5707,8 @@ if ($recordType === 'nameplate') {
             </div>
           </div>
         </div>
+      <?php elseif ($menu === 'machine_id'): ?>
+        <?php include __DIR__ . '/machine_id_page.php'; ?>
       <?php elseif ($menu === 'setting'): ?>
         <?php
         $usersList = $koneksi->query("SELECT * FROM users ORDER BY id ASC");
@@ -8072,6 +8124,7 @@ if ($recordType === 'nameplate') {
       initAllModules();
     }
   </script>
+  <script src="JS2/machine-id-print.js?v=<?= file_exists(__DIR__ . '/JS2/machine-id-print.js') ? filemtime(__DIR__ . '/JS2/machine-id-print.js') : time() ?>"></script>
   <?php include 'export_record_modal.php'; ?>
 </body>
 </html>

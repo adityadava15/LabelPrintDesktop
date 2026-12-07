@@ -595,6 +595,7 @@
 
   var AppPrinter = {
     open: function (config) {
+      this.stopActiveJobWatchdog();
       createModalDOM();
       if (!overlayEl) return;
 
@@ -1114,6 +1115,7 @@
       if (!printerName) return;
       this.stopActiveJobWatchdog();
 
+      var watchToken = (this._safetyWatchToken = (this._safetyWatchToken || 0) + 1);
       var pagesCount = Math.max(1, parseInt(totalPagesSent, 10) || 1);
       var startTime = Date.now();
       var maxDuration = Math.max(12000, Math.min(600000, (pagesCount * 1350) + 10000));
@@ -1123,6 +1125,7 @@
       var isChecking = false;
 
       function pollSafetyOnce() {
+        if (watchToken !== AppPrinter._safetyWatchToken) return;
         if (isChecking) return;
         var elapsed = Date.now() - startTime;
         if (elapsed > maxDuration) {
@@ -1135,11 +1138,15 @@
         fd.append("action", "safety_watch");
         fd.append("printer", printerName);
         fd.append("active", "1");
+        fd.append("pages", String(pagesCount));
 
         fetch("api_printers.php", { method: "POST", body: fd })
           .then(function (r) { return r.json(); })
           .then(function (wData) {
             isChecking = false;
+            if (watchToken !== AppPrinter._safetyWatchToken) {
+              return;
+            }
             if (!AppPrinter._safetyWatchTimer && !AppPrinter._safetyWatchDelay) {
               return;
             }
@@ -1187,6 +1194,11 @@
               }
             } else if (activeSpoolJobs === 0 && nowElapsed >= fallbackMonitorMs) {
               AppPrinter.stopActiveJobWatchdog();
+              var statusFallbackDone = document.getElementById("appPrintPrinterStatusDesc");
+              if (statusFallbackDone) {
+                statusFallbackDone.className = "app-print-status-hint";
+                statusFallbackDone.textContent = "✓ Perintah cetak selesai diproses untuk: " + printerName;
+              }
             }
           })
           .catch(function () {
@@ -1195,6 +1207,7 @@
       }
 
       this._safetyWatchDelay = setTimeout(function () {
+        if (watchToken !== AppPrinter._safetyWatchToken) return;
         AppPrinter._safetyWatchDelay = null;
         pollSafetyOnce();
         AppPrinter._safetyWatchTimer = setInterval(pollSafetyOnce, 600);
@@ -1202,6 +1215,7 @@
     },
 
     stopActiveJobWatchdog: function () {
+      this._safetyWatchToken = (this._safetyWatchToken || 0) + 1;
       if (this._safetyWatchDelay) {
         clearTimeout(this._safetyWatchDelay);
         this._safetyWatchDelay = null;

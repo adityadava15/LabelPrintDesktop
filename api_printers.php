@@ -331,6 +331,7 @@ if ($action === 'direct_print') {
 if ($action === 'safety_watch') {
     $printerName = isset($_REQUEST['printer']) ? trim($_REQUEST['printer']) : '';
     $activeWatch = (!isset($_REQUEST['active']) || $_REQUEST['active'] !== '0') ? '1' : '0';
+    $expectedPages = isset($_REQUEST['pages']) ? max(0, min(10000, (int)$_REQUEST['pages'])) : 0;
 
     if ($printerName === '') {
         $cfg = loadPrinterConfig();
@@ -353,7 +354,7 @@ if ($action === 'safety_watch') {
 
     $safeExe = '"' . $directPrintExe . '"';
     $safePrinter = '"' . str_replace('"', '\"', $printerName) . '"';
-    $cmdOutput = @shell_exec("$safeExe --watch $safePrinter $activeWatch 2>&1");
+    $cmdOutput = @shell_exec("$safeExe --watch $safePrinter $activeWatch $expectedPages 2>&1");
 
     $parsed = @json_decode(trim((string)$cmdOutput), true);
     if (is_array($parsed)) {

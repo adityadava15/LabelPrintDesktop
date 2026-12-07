@@ -15,7 +15,11 @@ if (!is_dir($scratch)) {
     mkdir($scratch, 0777, true);
 }
 
-$cscPath = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe';
+$frameworkDir = 'C:\Windows\Microsoft.NET\Framework\v4.0.30319';
+if (!is_dir($frameworkDir)) {
+    $frameworkDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319';
+}
+$cscPath = $frameworkDir . '\csc.exe';
 
 echo "=========================================================\n";
 echo "    PCB BARCODE PRINT v2.4 - BUILDER DISTRIBUSI & SETUP   \n";
@@ -32,7 +36,7 @@ $appIcon = $root . DIRECTORY_SEPARATOR . 'IMG' . DIRECTORY_SEPARATOR . 'favicon.
 $manifest = $root . DIRECTORY_SEPARATOR . 'app.manifest';
 
 if (file_exists($cscPath) && file_exists($launcherCs)) {
-    $cscAppCmd = "\"$cscPath\" /nologo /target:winexe /win32icon:\"$appIcon\" /win32manifest:\"$manifest\" " .
+    $cscAppCmd = "\"$cscPath\" /nologo /platform:x86 /target:winexe /win32icon:\"$appIcon\" /win32manifest:\"$manifest\" " .
                  "/out:\"$appExe\" /reference:System.dll,System.Windows.Forms.dll,System.Drawing.dll /optimize+ \"$launcherCs\"";
     shell_exec($cscAppCmd);
     if (file_exists($appExe)) {
@@ -48,11 +52,11 @@ if (file_exists($cscPath) && file_exists($launcherCs)) {
 $directPrintCs = $root . DIRECTORY_SEPARATOR . 'DirectPrint.cs';
 $directPrintExe = $root . DIRECTORY_SEPARATOR . 'DirectPrint.exe';
 if (file_exists($cscPath) && file_exists($directPrintCs)) {
-    $cscDirectCmd = "\"$cscPath\" /nologo /target:exe /out:\"$directPrintExe\" " .
+    $cscDirectCmd = "\"$cscPath\" /nologo /platform:x86 /target:exe /win32manifest:\"$manifest\" /out:\"$directPrintExe\" " .
                     "/r:System.dll /r:System.Drawing.dll " .
-                    "/r:\"C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Runtime.dll\" " .
-                    "/r:\"C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Runtime.WindowsRuntime.dll\" " .
-                    "/r:\"C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Runtime.InteropServices.WindowsRuntime.dll\" " .
+                    "/r:\"$frameworkDir\\System.Runtime.dll\" " .
+                    "/r:\"$frameworkDir\\System.Runtime.WindowsRuntime.dll\" " .
+                    "/r:\"$frameworkDir\\System.Runtime.InteropServices.WindowsRuntime.dll\" " .
                     "/r:\"C:\\Windows\\System32\\WinMetadata\\Windows.Data.winmd\" " .
                     "/r:\"C:\\Windows\\System32\\WinMetadata\\Windows.Foundation.winmd\" " .
                     "/r:\"C:\\Windows\\System32\\WinMetadata\\Windows.Storage.winmd\" " .
@@ -92,6 +96,7 @@ $essentialFiles = [
     'Login1.php',
     'Logout1.php',
     'Register1.php',
+    'machine_id_page.php',
     'view.php',
     'userview.php',
     'api_printers.php',
@@ -171,8 +176,11 @@ $logoPng = $root . DIRECTORY_SEPARATOR . 'IMG' . DIRECTORY_SEPARATOR . 'apple-to
 
 $logoRes = file_exists($logoPng) ? "/resource:\"$logoPng\",app_logo.png " : "";
 
-$cscCmd = "\"$cscPath\" /nologo /target:winexe /out:\"$setupExe\" " .
+$manifestArg = file_exists($manifest) ? "/win32manifest:\"$manifest\" " : "";
+$cscCmd = "\"$cscPath\" /nologo /platform:x86 /target:winexe /out:\"$setupExe\" " .
           "/win32icon:\"$iconPath\" " .
+          $manifestArg .
+          "/optimize+ " .
           "/r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll " .
           "/r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll " .
           "/resource:\"$payloadZip\",payload.zip " .
