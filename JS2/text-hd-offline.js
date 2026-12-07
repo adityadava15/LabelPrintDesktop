@@ -98,7 +98,9 @@
     var targets = targetRoot.querySelectorAll(query);
 
     Array.prototype.forEach.call(targets, function (target) {
-      render(target, target.getAttribute("data-text") || "");
+      try {
+        render(target, target.getAttribute("data-text") || "");
+      } catch (e) {}
     });
   }
 

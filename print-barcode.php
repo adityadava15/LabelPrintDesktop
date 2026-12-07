@@ -26,9 +26,10 @@ if (isset($_POST['batch_id'])) {
 }
 ?>
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en" translate="no" class="notranslate">
 <head>
   <meta charset="UTF-8">
+  <meta name="google" content="notranslate">
   <title>Dashboard Barcode</title>
   <link rel="icon" type="image/png" sizes="32x32" href="IMG/favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="IMG/favicon-16x16.png">
@@ -94,7 +95,7 @@ if (isset($_POST['batch_id'])) {
             html: containerHtml,
             css: `
               .barcode-container { display: flex; flex-wrap: wrap; gap: 10px; padding: 15px; }
-              .barcode-box { border: 1px solid #ccc; padding: 8px; text-align: center; }
+              .barcode-box { border: 1px solid #ccc; padding: 8px; text-align: center; break-inside: avoid; page-break-inside: avoid; }
             `
           });
         }

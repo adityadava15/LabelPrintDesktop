@@ -76,7 +76,9 @@
     var targets = document.querySelectorAll(selector || "svg[data-qr]");
 
     Array.prototype.forEach.call(targets, function (target) {
-      render(target, target.getAttribute("data-qr"));
+      try {
+        render(target, target.getAttribute("data-qr"));
+      } catch (e) {}
     });
   }
 

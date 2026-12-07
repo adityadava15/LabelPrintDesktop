@@ -6,6 +6,79 @@
     transform: scale(1.055);
     transform-origin: center center;
   }
+  .mch-txt-dropzone {
+    border: 1.5px dashed rgba(56, 189, 248, 0.45);
+    background: rgba(15, 23, 42, 0.45);
+    border-radius: 10px;
+    padding: 16px 14px;
+    text-align: center;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    margin-bottom: 10px;
+  }
+  .mch-txt-dropzone:hover,
+  .mch-txt-dropzone.is-dragover {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.1);
+  }
+  body.light-theme .mch-txt-dropzone {
+    background: #f8fafc;
+    border-color: #94a3b8;
+  }
+  body.light-theme .mch-txt-dropzone:hover,
+  body.light-theme .mch-txt-dropzone.is-dragover {
+    background: #eff6ff;
+    border-color: #2563eb;
+  }
+  .mch-txt-format-box {
+    background: rgba(2, 6, 23, 0.55);
+    border: 1px solid var(--studio-inner-border);
+    border-radius: 8px;
+    padding: 9px 11px;
+    margin-bottom: 10px;
+  }
+  body.light-theme .mch-txt-format-box {
+    background: #f1f5f9;
+  }
+  .mch-txt-format-pre {
+    margin: 5px 0 0 0;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--studio-text);
+    white-space: pre;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .mch-txt-status {
+    border-radius: 8px;
+    padding: 9px 11px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    margin-bottom: 10px;
+    display: none;
+  }
+  .mch-txt-status.is-ok {
+    display: block;
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    color: #34d399;
+  }
+  .mch-txt-status.is-warn {
+    display: block;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+  }
+  .mch-txt-status.is-err {
+    display: block;
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    color: #f87171;
+  }
+  body.light-theme .mch-txt-status.is-ok { color: #047857; background: rgba(16, 185, 129, 0.1); }
+  body.light-theme .mch-txt-status.is-warn { color: #b45309; background: rgba(245, 158, 11, 0.12); }
+  body.light-theme .mch-txt-status.is-err { color: #b91c1c; background: rgba(239, 68, 68, 0.1); }
 </style>
 <div class="studio-grid-layout">
   <!-- LEFT COLUMN: Card 1 (Konfigurasi Data ID Mesin) & Card 2 (Pengaturan Cetak & Label) -->
@@ -17,32 +90,33 @@
         <span>[1] KONFIGURASI DATA ID MESIN</span>
       </div>
 
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px;">
-        <button type="button" id="mchTabBtnForm" class="studio-btn" style="background: var(--studio-primary) !important; border-color: var(--studio-primary) !important; color: #ffffff !important;">Input Form</button>
-        <button type="button" id="mchTabBtnList" class="studio-btn">Daftar / Paste Excel</button>
+      <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-bottom: 14px;">
+        <button type="button" id="mchTabBtnForm" class="studio-btn" style="padding: 8px 6px !important; font-size: 12px !important; background: var(--studio-primary) !important; border-color: var(--studio-primary) !important; color: #ffffff !important;">Input Form</button>
+        <button type="button" id="mchTabBtnList" class="studio-btn" style="padding: 8px 6px !important; font-size: 12px !important;">Daftar / Paste</button>
+        <button type="button" id="mchTabBtnTxt" class="studio-btn" style="padding: 8px 6px !important; font-size: 12px !important;">Import .TXT</button>
       </div>
 
       <!-- Panel 1: Mode Input Form (Satuan / Range) -->
       <div id="mchPanelFormMode">
         <div class="studio-form-group">
           <label class="studio-label" for="mchIdInput">ID Machine (Kotak Merah)</label>
-          <input type="text" id="mchIdInput" class="studio-input" value="MCH-001" placeholder="Contoh: MCH-001 atau FE-0158" style="font-family: monospace; font-weight: bold;">
+          <input type="text" id="mchIdInput" class="studio-input" value="MCH-001" placeholder="Contoh: MCH-001 atau AC1" style="font-family: monospace; font-weight: bold;">
         </div>
 
         <div class="studio-row-2col">
           <div class="studio-form-group">
             <label class="studio-label" for="mchTypeInput">Machine Type (Kotak Hijau)</label>
-            <input type="text" id="mchTypeInput" class="studio-input" value="GK420t" placeholder="Contoh: GK420t" style="font-weight: bold;">
+            <input type="text" id="mchTypeInput" class="studio-input" value="GK420t" placeholder="Contoh: AC Stand" style="font-weight: bold;">
           </div>
           <div class="studio-form-group">
             <label class="studio-label" for="mchBrandInput">Machine Brand (Kotak Kuning)</label>
-            <input type="text" id="mchBrandInput" class="studio-input" value="ZEBRA" placeholder="Contoh: ZEBRA" style="font-weight: bold;">
+            <input type="text" id="mchBrandInput" class="studio-input" value="ZEBRA" placeholder="Contoh: Gree GVC-48TS(S)/I" style="font-weight: bold;">
           </div>
         </div>
 
         <div class="studio-form-group">
           <label class="studio-label" for="mchQrLinkInput">Link Spesifikasi Mesin (Konten QR)</label>
-          <input type="text" id="mchQrLinkInput" class="studio-input" value="https://spec.hexing.local/machine/MCH-001" placeholder="https://... (nanti isi link spesifikasi mesin)" style="font-family: monospace; font-size: 12.5px;">
+          <input type="text" id="mchQrLinkInput" class="studio-input" value="https://spec.hexing.local/machine/MCH-001" placeholder="http://... atau https://..." style="font-family: monospace; font-size: 12.5px;">
           <div style="font-size: 11px; color: var(--studio-text-muted); margin-top: 4px; line-height: 1.35;">
             Isi QR hanya berisi link ini. Jika mode Range aktif, token <code>{id}</code> pada link otomatis diganti ID Machine.
           </div>
@@ -78,16 +152,57 @@
         <button type="button" id="mchBtnApplyForm" class="studio-btn" style="width: 100%;">&#8635; Perbarui Preview</button>
       </div>
 
-      <!-- Panel 2: Mode Daftar / Paste Excel -->
+      <!-- Panel 2: Mode Daftar / Paste -->
       <div id="mchPanelListMode" style="display: none;">
         <div class="studio-form-group" style="margin-bottom: 8px;">
-          <label class="studio-label" for="mchListTextarea">Daftar Mesin (1 baris = 1 mesin, paste dari Excel)</label>
-          <textarea id="mchListTextarea" class="studio-input" rows="7" style="height: 170px !important; padding: 10px 12px !important; font-family: monospace; font-size: 12.5px; resize: vertical; line-height: 1.45;" placeholder="MCH-001 | GK420t | ZEBRA | https://spec.hexing.local/machine/MCH-001">MCH-001 | GK420t | ZEBRA | https://spec.hexing.local/machine/MCH-001&#10;MCH-002 | SM482 | HANWHA | https://spec.hexing.local/machine/MCH-002&#10;MCH-003 | NPM-D3 | PANASONIC | https://spec.hexing.local/machine/MCH-003</textarea>
+          <label class="studio-label" for="mchListTextarea">Daftar Mesin (1 baris = 1 mesin)</label>
+          <textarea id="mchListTextarea" class="studio-input" rows="8" style="height: 185px !important; padding: 10px 12px !important; font-family: monospace; font-size: 12px; resize: vertical; line-height: 1.45; white-space: pre;" placeholder="AC1 | AC Stand | Changhong CFS-45KA | http://192.168.89.16:4000/machine-info?id=machine-6072d636-3168-4f21-8ed0-94eaee36b3bd">AC1 | AC Stand | Changhong CFS-45KA | http://192.168.89.16:4000/machine-info?id=machine-6072d636-3168-4f21-8ed0-94eaee36b3bd&#10;AC2 | AC Stand | Gree GVC-48TS(S)/I | http://192.168.89.16:4000/machine-info?id=machine-d8fdb1f5-3e75-4ebe-bbc9-49f1ebdaf1cc&#10;AC3 | AC Stand | Gree GVC-48TS(S)/I | http://192.168.89.16:4000/machine-info?id=machine-e5b39f91-3f0d-4ff1-b0d9-931632eb98ef</textarea>
         </div>
         <div style="font-size: 11px; color: var(--studio-text-muted); line-height: 1.4; margin-bottom: 10px;">
-          Format kolom: <code>ID Machine | Machine Type | Machine Brand | Link Spesifikasi QR</code> (mendukung pemisah Tab dari Excel, <code>|</code>, atau <code>;</code>).
+          Format kolom: <code>ID | Tipe Mesin | Brand | Link QR</code> (mendukung pemisah <code>|</code> atau Tab Excel). ID kembar (misal 2 baris <code>AC6</code>) tetap dicetak semuanya tanpa dilewati.
         </div>
-        <button type="button" id="mchBtnLoadExample" class="studio-btn" style="width: 100%;">Muat Contoh Daftar (3 Mesin)</button>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+          <button type="button" id="mchBtnLoadExample" class="studio-btn" style="width: 100%;">Muat Contoh (3 Data)</button>
+          <button type="button" id="mchBtnQuickImportTxt" class="studio-btn" style="width: 100%; border-color: rgba(56,189,248,0.45) !important; color: var(--studio-accent-cyan) !important;">&#128194; Pilih File .TXT</button>
+        </div>
+      </div>
+
+      <!-- Panel 3: Mode Import File .TXT -->
+      <div id="mchPanelTxtMode" style="display: none;">
+        <input type="file" id="mchTxtFileInput" accept=".txt,text/plain" style="display: none;">
+
+        <div id="mchTxtDropzone" class="mch-txt-dropzone" tabindex="0" role="button" aria-label="Pilih atau tarik file TXT daftar ID mesin">
+          <div style="font-size: 24px; line-height: 1; margin-bottom: 6px;">&#128196;</div>
+          <div style="font-size: 13px; font-weight: 700; color: var(--studio-text); margin-bottom: 3px;" id="mchTxtDropTitle">
+            Klik untuk Pilih File .TXT atau Tarik File ke Sini
+          </div>
+          <div style="font-size: 11px; color: var(--studio-text-muted);">
+            Mendukung puluhan hingga ratusan data mesin sekaligus (.txt UTF-8 / ANSI)
+          </div>
+        </div>
+
+        <div id="mchTxtStatusBox" class="mch-txt-status"></div>
+
+        <div class="mch-txt-format-box">
+          <div style="font-size: 11px; font-weight: 700; color: var(--studio-accent-cyan);">
+            Format Wajib Isi File .TXT (4 Kolom dipisah tanda <code>|</code>):
+          </div>
+          <div style="font-size: 10.5px; color: var(--studio-text-muted); margin-top: 2px;">
+            <code>ID | Tipe Mesin | Brand / Model | http://... (Link QR)</code>
+          </div>
+          <pre class="mch-txt-format-pre">AC1 | AC Stand | Changhong CFS-45KA | http://192.168.89.16:4000/machine-info?id=machine-6072d636-3168-4f21-8ed0-94eaee36b3bd
+AC2 | AC Stand | Gree GVC-48TS(S)/I | http://192.168.89.16:4000/machine-info?id=machine-d8fdb1f5-3e75-4ebe-bbc9-49f1ebdaf1cc
+AC6 | AC Split | N/A | http://192.168.89.16:4000/machine-info?id=machine-dd1d94eb-0233-41e7-810d-9fa81102a2f3</pre>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+          <button type="button" id="mchBtnBrowseTxt" class="studio-btn" style="width: 100%; background: var(--studio-primary) !important; border-color: var(--studio-primary) !important; color: #fff !important;">&#128194; Pilih File .TXT</button>
+          <button type="button" id="mchBtnDownloadSampleTxt" class="studio-btn" style="width: 100%;">&#11015; Contoh .TXT</button>
+        </div>
+        <div id="mchTxtEditActions" style="display: none; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <button type="button" id="mchBtnViewImportedList" class="studio-btn" style="width: 100%; font-size: 11.5px;">&#9998; Lihat / Edit Daftar</button>
+          <button type="button" id="mchBtnClearTxt" class="studio-btn" style="width: 100%; font-size: 11.5px;">&#10006; Hapus Import</button>
+        </div>
       </div>
     </div>
 

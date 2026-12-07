@@ -1254,6 +1254,7 @@ namespace PCBBarcodePrint
                 try
                 {
                     // Kuras tuntas sisa byte lama sebelum mengirim ~HS agar frame tidak tercampur
+                    Thread.Sleep(55);
                     DrainUsbReadBuffer(hUsb, 28);
 
                     string raw = SendAndReceiveUsbQuery(hUsb, Encoding.ASCII.GetBytes("~HS\r\n"), 200, 3);
@@ -1938,9 +1939,10 @@ namespace PCBBarcodePrint
             }
 
             // --- CEK 3: DETEKSI HARDWARE REAL-TIME ZEBRA GK420t VIA ZPL ~HS (TOMBOL PAUSE FISIK, HEAD OPEN, PAPER/RIBBON OUT) ---
-            // Jalankan saat Spooler sudah selesai mentransfer paket ke RAM printer (jobs.Count == 0),
-            // atau saat job di Spooler belum berpindah >= 3.0 detik.
-            if (hw.IsZebra && (jobs.Count == 0 || jobStallElapsedSec >= 3.0))
+            // PENTING: JANGAN PERNAH mengirim byte ~HS / \x10HS ke endpoint USB selama Spooler masih aktif mengalirkan
+            // data grafik label (jobs.Count > 0) kecuali job benar-benar macet melewati batas stallTimeoutSec,
+            // agar paket query tidak menyisip ke tengah blok grafik ZPL (~DG / ^GF) dan menyebabkan label terlewat (skip).
+            if (hw.IsZebra && (jobs.Count == 0 || spoolerStallTriggered))
             {
                 bool connLost;
                 ZebraHsStatus zst = QueryZebraHardwareStatus(hw, jobs.Count > 0, out connLost);
@@ -2269,13 +2271,30 @@ namespace PCBBarcodePrint
         {
             if (op.Status == AsyncStatus.Started)
             {
-                using (ManualResetEventSlim ev = new ManualResetEventSlim(false))
+                object sync = new object();
+                bool disposed = false;
+                ManualResetEventSlim ev = new ManualResetEventSlim(false);
+                try
                 {
-                    op.Completed = (info, status) => ev.Set();
+                    op.Completed = (info, status) =>
+                    {
+                        lock (sync)
+                        {
+                            if (!disposed) ev.Set();
+                        }
+                    };
                     if (op.Status == AsyncStatus.Started && !ev.Wait(timeoutMs))
                     {
                         try { op.Cancel(); } catch { }
                         throw new TimeoutException("WinRT operation timed out.");
+                    }
+                }
+                finally
+                {
+                    lock (sync)
+                    {
+                        disposed = true;
+                        ev.Dispose();
                     }
                 }
             }
@@ -2290,13 +2309,30 @@ namespace PCBBarcodePrint
         {
             if (act.Status == AsyncStatus.Started)
             {
-                using (ManualResetEventSlim ev = new ManualResetEventSlim(false))
+                object sync = new object();
+                bool disposed = false;
+                ManualResetEventSlim ev = new ManualResetEventSlim(false);
+                try
                 {
-                    act.Completed = (info, status) => ev.Set();
+                    act.Completed = (info, status) =>
+                    {
+                        lock (sync)
+                        {
+                            if (!disposed) ev.Set();
+                        }
+                    };
                     if (act.Status == AsyncStatus.Started && !ev.Wait(timeoutMs))
                     {
                         try { act.Cancel(); } catch { }
                         throw new TimeoutException("WinRT action timed out.");
+                    }
+                }
+                finally
+                {
+                    lock (sync)
+                    {
+                        disposed = true;
+                        ev.Dispose();
                     }
                 }
             }
@@ -2348,7 +2384,10 @@ namespace PCBBarcodePrint
             }
 
             string fileUri = new Uri(Path.GetFullPath(htmlPath)).AbsoluteUri;
-            string tempProfile = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(pdfPath)), "headless_print_profile");
+            string tempProfile = Path.Combine(
+                Path.GetTempPath(),
+                "pcb_print_pdf_" + Process.GetCurrentProcess().Id + "_" + Guid.NewGuid().ToString("N").Substring(0, 8)
+            );
             if (!Directory.Exists(tempProfile))
             {
                 try { Directory.CreateDirectory(tempProfile); } catch { }
@@ -2376,7 +2415,7 @@ namespace PCBBarcodePrint
                 {
                     if (proc != null)
                     {
-                        if (!proc.WaitForExit(25000))
+                        if (!proc.WaitForExit(60000))
                         {
                             try { proc.Kill(); } catch { }
                             errorMsg = "Timeout saat merender dokumen cetak.";
@@ -2389,6 +2428,17 @@ namespace PCBBarcodePrint
             {
                 errorMsg = "Gagal menjalankan renderer: " + ex.Message;
                 return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(tempProfile))
+                    {
+                        Directory.Delete(tempProfile, true);
+                    }
+                }
+                catch { }
             }
 
             if (!File.Exists(pdfPath) || new FileInfo(pdfPath).Length == 0)
@@ -2630,7 +2680,7 @@ namespace PCBBarcodePrint
                             short paperId = Marshal.ReadInt16(pPapers, i * 2);
                             int pw = Marshal.ReadInt32(pSizes, i * 8);
                             int ph = Marshal.ReadInt32(pSizes, (i * 8) + 4);
-                            if (Math.Abs(pw - targetWidthTenthsMm) <= 30 && Math.Abs(ph - targetHeightTenthsMm) <= 30)
+                            if (Math.Abs(pw - targetWidthTenthsMm) <= 5 && Math.Abs(ph - targetHeightTenthsMm) <= 5)
                             {
                                 return paperId;
                             }
@@ -2720,8 +2770,8 @@ namespace PCBBarcodePrint
                             double curWTenths = (dpiX > 0) ? (physW * 254.0 / dpiX) : 0;
                             double curHTenths = (dpiY > 0) ? (physH * 254.0 / dpiY) : 0;
 
-                            if (Math.Abs(curWTenths - targetWidthTenthsMm) <= 30.0 &&
-                                Math.Abs(curHTenths - targetHeightTenthsMm) <= 30.0)
+                            if (Math.Abs(curWTenths - targetWidthTenthsMm) <= 5.0 &&
+                                Math.Abs(curHTenths - targetHeightTenthsMm) <= 5.0)
                             {
                                 if (!copiesModified)
                                 {
@@ -2733,8 +2783,8 @@ namespace PCBBarcodePrint
                                 IntPtr exactHdc = CreateDCW("WINSPOOL", printerName, null, pDevMode);
                                 if (exactHdc != IntPtr.Zero) return exactHdc;
                             }
-                            else if (Math.Abs(curWTenths - targetHeightTenthsMm) <= 30.0 &&
-                                     Math.Abs(curHTenths - targetWidthTenthsMm) <= 30.0)
+                            else if (Math.Abs(curWTenths - targetHeightTenthsMm) <= 5.0 &&
+                                     Math.Abs(curHTenths - targetWidthTenthsMm) <= 5.0)
                             {
                                 // Ukuran stok cocok namun orientasi terbalik -> balik orientasi saja
                                 DeleteDC(probeHdc);
@@ -2773,7 +2823,28 @@ namespace PCBBarcodePrint
                         IntPtr customHdc = CreateDCW("WINSPOOL", printerName, null, pDevMode);
                         if (customHdc != IntPtr.Zero)
                         {
-                            return customHdc;
+                            if (paperKind != DMPAPER_USER)
+                            {
+                                int cPhysW = GetDeviceCaps(customHdc, PHYSICALWIDTH);
+                                int cPhysH = GetDeviceCaps(customHdc, PHYSICALHEIGHT);
+                                int cDpiX = GetDeviceCaps(customHdc, LOGPIXELSX);
+                                int cDpiY = GetDeviceCaps(customHdc, LOGPIXELSY);
+                                double cWT = (cDpiX > 0) ? (cPhysW * 254.0 / cDpiX) : 0;
+                                double cHT = (cDpiY > 0) ? (cPhysH * 254.0 / cDpiY) : 0;
+                                if (Math.Abs(cWT - targetWidthTenthsMm) > 10.0 || Math.Abs(cHT - targetHeightTenthsMm) > 10.0)
+                                {
+                                    DeleteDC(customHdc);
+                                    Marshal.WriteInt16(pDevMode, 78, DMPAPER_USER);
+                                    Marshal.WriteInt16(pDevMode, 80, targetHeightTenthsMm);
+                                    Marshal.WriteInt16(pDevMode, 82, targetWidthTenthsMm);
+                                    DocumentPropertiesW(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, DM_IN_BUFFER | DM_OUT_BUFFER);
+                                    customHdc = CreateDCW("WINSPOOL", printerName, null, pDevMode);
+                                }
+                            }
+                            if (customHdc != IntPtr.Zero)
+                            {
+                                return customHdc;
+                            }
                         }
                     }
                     else
@@ -3000,15 +3071,13 @@ namespace PCBBarcodePrint
                 double effectiveDpi = Math.Min(renderDpiX, renderDpiY);
                 int threshold = (effectiveDpi <= 240.0) ? 118 : 128;
 
-                // PHASE 3: Pre-render SELURUH halaman ke 1-bpp monochrome DIB secara paralel di RAM SEBELUM StartDocW.
-                // Dengan demikian saat job cetak dibuka, seluruh halaman mengalir ke Spooler dalam satu burst kontinu (<50ms)
-                // sehingga buffer printer Zebra GK420t tidak pernah kosong di tengah jalan (tanpa jeda stop/backfeed per halaman).
+                // PHASE 3: Pre-render SELURUH halaman secara berurutan ke 1-bpp monochrome DIB di RAM SEBELUM StartDocW.
+                // Eksekusi sekuensial menghindari race condition native WinRT PdfDocument/Direct2D saat jumlah halaman >= 20
+                // sehingga tidak ada halaman yang gagal dirender atau terlewat.
                 int uniqueCount = pages.Count;
                 PreRendered1bppPage[] renderedPages = new PreRendered1bppPage[uniqueCount];
-                object pdfLock = new object();
-                int maxWorkers = Math.Max(1, Math.Min(6, Environment.ProcessorCount));
 
-                Parallel.For(0, uniqueCount, new ParallelOptions { MaxDegreeOfParallelism = maxWorkers }, idx =>
+                for (int idx = 0; idx < uniqueCount; idx++)
                 {
                     PageMeta pm = pages[idx];
                     int devW = Math.Max(1, (int)Math.Round(pm.WidthDip * devDpiX / 96.0));
@@ -3016,13 +3085,7 @@ namespace PCBBarcodePrint
                     int reqW = (scaleDown == 1) ? devW : Math.Max(1, (int)Math.Round(pm.WidthDip * renderDpiX / 96.0));
                     int reqH = (scaleDown == 1) ? devH : Math.Max(1, (int)Math.Round(pm.HeightDip * renderDpiY / 96.0));
 
-                    PdfPage pdfPage;
-                    lock (pdfLock)
-                    {
-                        pdfPage = pdfDoc.GetPage((uint)idx);
-                    }
-
-                    using (pdfPage)
+                    using (PdfPage pdfPage = pdfDoc.GetPage((uint)idx))
                     {
                         int actualW, actualH, dibStride;
                         byte[] dibBits = RenderPdfPageDirect1bpp(pdfPage, reqW, reqH, threshold, out actualW, out actualH, out dibStride);
@@ -3041,7 +3104,7 @@ namespace PCBBarcodePrint
                             HeightDip = pm.HeightDip
                         };
                     }
-                });
+                }
 
                 // Re-check cepat tepat sebelum membuka dokumen di Spooler
                 if (string.IsNullOrEmpty(outputFile))
@@ -3054,50 +3117,145 @@ namespace PCBBarcodePrint
                     }
                 }
 
-                // PHASE 4: Continuous Native GDI Burst (TANPA ResetDC antar-halaman & TANPA polling Spooler di dalam loop)
-                DOCINFOW docInfo = new DOCINFOW
+                // Susun daftar urutan halaman penuh yang akan dicetak (mempertahankan urutan 100% akurat tanpa skip)
+                List<PreRendered1bppPage> printSequence = new List<PreRendered1bppPage>(uniqueCount * copies);
+                for (int c = 0; c < copies; c++)
                 {
-                    cbSize = Marshal.SizeOf(typeof(DOCINFOW)),
-                    lpszDocName = "PCB Barcode Print",
-                    lpszOutput = string.IsNullOrEmpty(outputFile) ? null : outputFile,
-                    lpszDatatype = null,
-                    fwType = 0
-                };
-
-                int jobId = StartDocW(hdc, ref docInfo);
-                if (jobId <= 0)
-                {
-                    int winErr = Marshal.GetLastWin32Error();
-                    throw new Exception("Gagal memulai dokumen cetak di Windows Spooler (Win32 Error " + winErr + ").");
+                    for (int i = 0; i < uniqueCount; i++)
+                    {
+                        printSequence.Add(renderedPages[i]);
+                    }
                 }
 
-                bool docEnded = false;
-                try
+                // Deteksi apakah printer tujuan adalah printer label thermal (Zebra / TSC / Xprinter / Godex / dll.)
+                bool isThermalPrinter = false;
+                PrinterHardwareInfo targetHw = null;
+                if (string.IsNullOrEmpty(outputFile))
                 {
-                    float hmX100 = (float)(-offX * 100.0 / devDpiX);
-                    float hmY100 = (float)(-offY * 100.0 / devDpiY);
-
-                    for (int c = 0; c < copies; c++)
+                    IntPtr hCheck;
+                    if (OpenPrinterReadOnly(printerName, out hCheck))
                     {
-                        for (int i = 0; i < uniqueCount; i++)
+                        try
                         {
-                            PreRendered1bppPage rp = renderedPages[i];
-                            if (StartPage(hdc) <= 0)
+                            uint needed = 0;
+                            GetPrinter(hCheck, 2, IntPtr.Zero, 0, out needed);
+                            if (needed > 0)
                             {
-                                throw new Exception("Gagal memulai halaman cetak ke-" + (i + 1) + ".");
+                                IntPtr pBuf = Marshal.AllocHGlobal((int)needed);
+                                try
+                                {
+                                    if (GetPrinter(hCheck, 2, pBuf, needed, out needed))
+                                    {
+                                        PRINTER_INFO_2 piCheck = (PRINTER_INFO_2)Marshal.PtrToStructure(pBuf, typeof(PRINTER_INFO_2));
+                                        string drv = piCheck.pDriverName ?? "";
+                                        targetHw = ResolvePrinterHardwareInfo(printerName, piCheck.pServerName, drv, piCheck.pPortName ?? "");
+                                        string combined = (printerName + " " + drv).ToLowerInvariant();
+                                        bool isKnownOfficePrinter =
+                                            combined.Contains("laserjet") || combined.Contains("inkjet") ||
+                                            combined.Contains("canon g") || combined.Contains("pixma") ||
+                                            combined.Contains("epson l") || combined.Contains("deskjet") ||
+                                            combined.Contains("officejet") || combined.Contains("brother dcp") ||
+                                            combined.Contains("brother mfc") || combined.Contains("onenote") ||
+                                            combined.Contains("print to pdf") || combined.Contains("xps");
+                                        bool isSmallLabelStock = (pages[0].WidthDip <= 500.0 && pages[0].HeightDip <= 500.0);
+
+                                        isThermalPrinter = targetHw.IsZebra ||
+                                            (!isKnownOfficePrinter && isSmallLabelStock) ||
+                                            combined.Contains("zdesigner") || combined.Contains("zebra") ||
+                                            combined.Contains("tsc") || combined.Contains("xprinter") ||
+                                            combined.Contains("xp-") || combined.Contains("barcode") ||
+                                            combined.Contains("thermal") || combined.Contains("godex") ||
+                                            combined.Contains("argox") || combined.Contains("sato") ||
+                                            combined.Contains("honeywell") || combined.Contains("intermec") ||
+                                            combined.Contains("datamax") || combined.Contains("bixolon") ||
+                                            combined.Contains("citizen") || combined.Contains("gprinter") ||
+                                            combined.Contains("hprt") || combined.Contains("rongta") ||
+                                            combined.Contains("postek") || combined.Contains("4barcode") ||
+                                            combined.Contains("seagull");
+                                    }
+                                }
+                                finally
+                                {
+                                    Marshal.FreeHGlobal(pBuf);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            ClosePrinter(hCheck);
+                        }
+                    }
+                }
+
+                // PHASE 4: Paced Micro-Batch GDI Spooling untuk Printer Label Thermal (maksimal 6 label per batch).
+                // Pada printer Zebra GK420t / ZDesigner, perintah ~DGR (Download Graphic) dieksekusi langsung di DRAM R:
+                // saat diterima dari USB, sedangkan ^IDR (penghapus grafik) baru jalan setelah label fisik keluar.
+                // Mengirim banyak halaman grafik sekaligus atau memulai batch baru sebelum batch lama 0 di buffer
+                // menyebabkan DRAM R: penuh / nama grafik R: tertimpa -> label ke-skip atau tercetak numpuk.
+                // Dengan batch 6 label + menunggu ActiveJobs == 0 + usbPipeDrainGrace + BufferFormats == 0,
+                // setiap batch tercetak utuh bersih tanpa ada label yang terlewat maupun menumpuk.
+                int batchSize = (isThermalPrinter && printSequence.Count > 6) ? 6 : printSequence.Count;
+
+                for (int batchStart = 0; batchStart < printSequence.Count; batchStart += batchSize)
+                {
+                    int batchCount = Math.Min(batchSize, printSequence.Count - batchStart);
+                    IntPtr batchHdc = hdc;
+                    IntPtr batchDevMode = IntPtr.Zero;
+
+                    if (batchStart > 0)
+                    {
+                        batchHdc = CreateConfiguredPrinterDC(printerName, pages[0].WidthDip, pages[0].HeightDip, out batchDevMode);
+                        if (batchHdc == IntPtr.Zero)
+                        {
+                            throw new Exception("Gagal menyiapkan konteks cetak batch lanjutan untuk printer: " + printerName);
+                        }
+                    }
+
+                    Stopwatch batchSw = Stopwatch.StartNew();
+                    bool docEnded = false;
+                    try
+                    {
+                        int bOffX = -GetDeviceCaps(batchHdc, PHYSICALOFFSETX);
+                        int bOffY = -GetDeviceCaps(batchHdc, PHYSICALOFFSETY);
+                        float hmX100 = (float)(-bOffX * 100.0 / devDpiX);
+                        float hmY100 = (float)(-bOffY * 100.0 / devDpiY);
+
+                        DOCINFOW docInfo = new DOCINFOW
+                        {
+                            cbSize = Marshal.SizeOf(typeof(DOCINFOW)),
+                            lpszDocName = "PCB Barcode Print",
+                            lpszOutput = string.IsNullOrEmpty(outputFile) ? null : outputFile,
+                            lpszDatatype = null,
+                            fwType = 0
+                        };
+
+                        int jobId = StartDocW(batchHdc, ref docInfo);
+                        if (jobId <= 0)
+                        {
+                            int winErr = Marshal.GetLastWin32Error();
+                            throw new Exception("Gagal memulai dokumen cetak di Windows Spooler (Win32 Error " + winErr + ").");
+                        }
+
+                        for (int j = 0; j < batchCount; j++)
+                        {
+                            int globalPageIdx = batchStart + j;
+                            PreRendered1bppPage rp = printSequence[globalPageIdx];
+                            if (StartPage(batchHdc) <= 0)
+                            {
+                                throw new Exception("Gagal memulai halaman cetak ke-" + (globalPageIdx + 1) + ".");
                             }
 
-                            SetStretchBltMode(hdc, COLORONCOLOR);
+                            SetStretchBltMode(batchHdc, COLORONCOLOR);
                             int drawnLines = StretchDIBits(
-                                hdc,
-                                offX, offY, rp.DevW, rp.DevH,
+                                batchHdc,
+                                bOffX, bOffY, rp.DevW, rp.DevH,
                                 0, 0, rp.SrcW, rp.SrcH,
                                 rp.DibBits, rp.Bmi, DIB_RGB_COLORS, SRCCOPY
                             );
 
                             if (drawnLines <= 0)
                             {
-                                using (Graphics g = Graphics.FromHdc(hdc))
+                                using (Graphics g = Graphics.FromHdc(batchHdc))
                                 using (Bitmap monoBmp = Create1bppBitmapFromBottomUpDib(rp.DibBits, rp.SrcW, rp.SrcH, rp.DibStride, (float)renderDpiX, (float)renderDpiY))
                                 {
                                     g.PageUnit = GraphicsUnit.Display;
@@ -3110,30 +3268,173 @@ namespace PCBBarcodePrint
                                 }
                             }
 
-                            if (EndPage(hdc) <= 0)
+                            if (EndPage(batchHdc) <= 0)
                             {
-                                throw new Exception("Gagal menutup halaman cetak ke-" + (i + 1) + ".");
+                                throw new Exception("Gagal menutup halaman cetak ke-" + (globalPageIdx + 1) + ".");
+                            }
+                        }
+
+                        EndDoc(batchHdc);
+                        docEnded = true;
+                    }
+                    finally
+                    {
+                        if (!docEnded && batchHdc != IntPtr.Zero)
+                        {
+                            try { AbortDoc(batchHdc); } catch { }
+                        }
+                        if (batchStart > 0)
+                        {
+                            if (batchHdc != IntPtr.Zero)
+                            {
+                                try { DeleteDC(batchHdc); } catch { }
+                            }
+                            if (batchDevMode != IntPtr.Zero)
+                            {
+                                try { Marshal.FreeHGlobal(batchDevMode); } catch { }
                             }
                         }
                     }
 
-                    EndDoc(hdc);
-                    docEnded = true;
-                }
-                finally
-                {
-                    if (!docEnded)
+                    // Jika masih ada batch berikutnya, tunggu hingga batch saat ini 100% keluar dari Spooler,
+                    // jeda drain USB selesai (agar ~HS tidak menyisip di ekor paket ZPL usbprint.sys),
+                    // dan seluruh format di buffer RAM printer Zebra benar-benar habis (BufferFormats == 0)
+                    // sehingga ~DGR batch berikutnya tidak pernah menimpa grafik batch sebelumnya (anti-skip & anti-numpuk).
+                    if (batchStart + batchCount < printSequence.Count && string.IsNullOrEmpty(outputFile))
                     {
-                        try { AbortDoc(hdc); } catch { }
+                        ClearJobTrackerFile();
+                        double feedLengthMm = Math.Max(14.0, (pages[0].HeightDip * 25.4 / 96.0) + 3.0);
+                        int minPhysicalBatchMs = Math.Max(900, (int)Math.Round(batchCount * (feedLengthMm / 101.6) * 1000.0));
+                        int conservativeNonHsPaceMs = Math.Max(1500, (int)Math.Round(batchCount * (feedLengthMm / 50.8) * 1000.0));
+                        int stallHardLimitMs = Math.Max(25000, batchCount * 3500);
+                        long spoolIdleSinceMs = -1;
+
+                        while (true)
+                        {
+                            Thread.Sleep(260);
+                            long elapsedMs = batchSw.ElapsedMilliseconds;
+
+                            // Fase 1: Selama Spooler masih memiliki job atau baru saja kosong < 450ms,
+                            // JANGAN sentuh raw USB ~HS — cek status Spooler & status PnP saja.
+                            if (spoolIdleSinceMs < 0 || (elapsedMs - spoolIdleSinceMs) < 450)
+                            {
+                                IntPtr hSpool;
+                                int spoolJobs = 0;
+                                bool spoolPausedOrOffline = false;
+                                if (OpenPrinterReadOnly(printerName, out hSpool))
+                                {
+                                    try
+                                    {
+                                        int fJobs;
+                                        spoolJobs = GetSpoolerJobs(hSpool, out fJobs).Count;
+                                        uint n2 = 0;
+                                        GetPrinter(hSpool, 2, IntPtr.Zero, 0, out n2);
+                                        if (n2 > 0)
+                                        {
+                                            IntPtr pB = Marshal.AllocHGlobal((int)n2);
+                                            try
+                                            {
+                                                if (GetPrinter(hSpool, 2, pB, n2, out n2))
+                                                {
+                                                    PRINTER_INFO_2 piS = (PRINTER_INFO_2)Marshal.PtrToStructure(pB, typeof(PRINTER_INFO_2));
+                                                    if ((piS.Status & (PRINTER_STATUS_PAUSED | PRINTER_STATUS_OFFLINE | PRINTER_STATUS_NOT_AVAILABLE | PRINTER_STATUS_ERROR | PRINTER_STATUS_USER_INTERVENTION | PRINTER_STATUS_DOOR_OPEN | PRINTER_STATUS_PAPER_OUT)) != 0)
+                                                    {
+                                                        spoolPausedOrOffline = true;
+                                                    }
+                                                }
+                                            }
+                                            finally
+                                            {
+                                                Marshal.FreeHGlobal(pB);
+                                            }
+                                        }
+                                    }
+                                    finally
+                                    {
+                                        ClosePrinter(hSpool);
+                                    }
+                                }
+
+                                if (spoolPausedOrOffline || elapsedMs >= stallHardLimitMs)
+                                {
+                                    SafetyEvaluation faultEval = EvaluateAndEnforceSafety(printerName, true, batchCount);
+                                    if (faultEval.Triggered)
+                                    {
+                                        Console.WriteLine(FormatSafetyJson(printerName, faultEval));
+                                        return 0;
+                                    }
+                                    if (elapsedMs >= stallHardLimitMs)
+                                    {
+                                        SafetyEvaluation stalledEval = ApplyPausedOrStoppedEvaluation(
+                                            faultEval,
+                                            printerName,
+                                            targetHw,
+                                            "Antrean cetak tertahan melebihi batas waktu normal (indikasi tombol Pause tertekan atau kertas tertahan)",
+                                            true
+                                        );
+                                        Console.WriteLine(FormatSafetyJson(printerName, stalledEval));
+                                        return 0;
+                                    }
+                                }
+
+                                if (spoolJobs > 0)
+                                {
+                                    spoolIdleSinceMs = -1;
+                                    continue;
+                                }
+
+                                if (spoolIdleSinceMs < 0)
+                                {
+                                    spoolIdleSinceMs = elapsedMs;
+                                }
+
+                                if ((elapsedMs - spoolIdleSinceMs) < 450)
+                                {
+                                    continue;
+                                }
+                            }
+
+                            SafetyEvaluation interEval = EvaluateAndEnforceSafety(printerName, true, batchCount);
+                            if (interEval.Triggered)
+                            {
+                                Console.WriteLine(FormatSafetyJson(printerName, interEval));
+                                return 0;
+                            }
+
+                            if (interEval.ActiveJobs > 0)
+                            {
+                                spoolIdleSinceMs = -1;
+                                continue;
+                            }
+
+                            if (targetHw != null && targetHw.IsZebra && interEval.ZebraHsOk)
+                            {
+                                if (elapsedMs >= minPhysicalBatchMs && interEval.BufferFormats == 0)
+                                {
+                                    break;
+                                }
+                                if (elapsedMs >= stallHardLimitMs)
+                                {
+                                    break;
+                                }
+                            }
+                            else
+                            {
+                                if (elapsedMs >= conservativeNonHsPaceMs)
+                                {
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Cek cepat pasca-EndDoc: bila printer mati/terputus atau sudah Pause tepat saat job masuk
+                // Cek cepat pasca-EndDoc terakhir (tunggu drain USB 450ms agar ~HS tidak menabrak ekor paket ZPL terakhir)
                 if (string.IsNullOrEmpty(outputFile))
                 {
                     ClearJobTrackerFile();
-                    Thread.Sleep(120);
-                    SafetyEvaluation postCheck = EvaluateAndEnforceSafety(printerName, true, uniqueCount * copies);
+                    Thread.Sleep(450);
+                    SafetyEvaluation postCheck = EvaluateAndEnforceSafety(printerName, true, printSequence.Count);
                     if (postCheck.Triggered)
                     {
                         Console.WriteLine(FormatSafetyJson(printerName, postCheck));
@@ -3143,7 +3444,7 @@ namespace PCBBarcodePrint
 
                 Console.WriteLine(string.Format(
                     "{{\"success\":true,\"safety_triggered\":false,\"pages\":{0},\"printer\":\"{1}\"}}",
-                    uniqueCount * copies,
+                    printSequence.Count,
                     EscapeJson(printerName)
                 ));
                 return 0;

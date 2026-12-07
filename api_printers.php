@@ -9,6 +9,7 @@ header('Content-Type: application/json; charset=utf-8');
 // Matikan error display agar output JSON tidak rusak oleh warning PHP
 ini_set('display_errors', '0');
 error_reporting(E_ALL & ~E_WARNING & ~E_NOTICE & ~E_DEPRECATED);
+@set_time_limit(0);
 
 $action = isset($_REQUEST['action']) ? trim($_REQUEST['action']) : 'list';
 
@@ -112,6 +113,11 @@ function syncProfilePreferences($printerName) {
 
         $data = @json_decode($raw, true);
         if (!is_array($data)) continue;
+
+        if (!isset($data['translate']) || !is_array($data['translate'])) {
+            $data['translate'] = [];
+        }
+        $data['translate']['enabled'] = false;
 
         if (!isset($data['printing'])) {
             $data['printing'] = [];
@@ -238,14 +244,20 @@ if ($action === 'restore_windows_default') {
 function ensureDirectPrintExe() {
     $directPrintExe = __DIR__ . DIRECTORY_SEPARATOR . 'DirectPrint.exe';
     $directPrintCs = __DIR__ . DIRECTORY_SEPARATOR . 'DirectPrint.cs';
-    $cscPath = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe';
+    $frameworkDir = 'C:\Windows\Microsoft.NET\Framework\v4.0.30319';
+    if (!is_dir($frameworkDir)) {
+        $frameworkDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319';
+    }
+    $cscPath = $frameworkDir . '\csc.exe';
+    $manifest = __DIR__ . DIRECTORY_SEPARATOR . 'app.manifest';
+    $manifestArg = file_exists($manifest) ? ('/win32manifest:"' . $manifest . '" ') : '';
 
     if (!file_exists($directPrintExe) && file_exists($directPrintCs) && file_exists($cscPath)) {
-        $compileCmd = '"' . $cscPath . '" /nologo /target:exe /out:"' . $directPrintExe . '" ' .
+        $compileCmd = '"' . $cscPath . '" /nologo /platform:x86 /target:exe ' . $manifestArg . '/out:"' . $directPrintExe . '" ' .
             '/r:System.dll /r:System.Drawing.dll ' .
-            '/r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.dll" ' .
-            '/r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.WindowsRuntime.dll" ' .
-            '/r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.InteropServices.WindowsRuntime.dll" ' .
+            '/r:"' . $frameworkDir . '\System.Runtime.dll" ' .
+            '/r:"' . $frameworkDir . '\System.Runtime.WindowsRuntime.dll" ' .
+            '/r:"' . $frameworkDir . '\System.Runtime.InteropServices.WindowsRuntime.dll" ' .
             '/r:"C:\Windows\System32\WinMetadata\Windows.Data.winmd" ' .
             '/r:"C:\Windows\System32\WinMetadata\Windows.Foundation.winmd" ' .
             '/r:"C:\Windows\System32\WinMetadata\Windows.Storage.winmd" ' .

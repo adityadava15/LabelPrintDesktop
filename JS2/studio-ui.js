@@ -154,6 +154,13 @@
 
     // 5. Keyboard shortcuts: Enter to print, F12 for printer settings
     window.addEventListener("keydown", function (e) {
+      // Jangan jalankan shortcut halaman utama jika modal Print / Safety sedang terbuka
+      var printModal = document.getElementById("appPrintModalOverlay");
+      var safetyModal = document.getElementById("appPrintSafetyModalOverlay");
+      if ((printModal && printModal.classList.contains("is-open")) ||
+          (safetyModal && safetyModal.classList.contains("is-open"))) {
+        return;
+      }
       // Don't intercept if an input or select is focused
       if (e.target.matches("input, textarea, select")) {
         return;

@@ -182,7 +182,7 @@ namespace PCBBarcodePrint
                     EnsureProfileMaximized(profileDir);
 
                     string args = string.Format(
-                        "--app=\"{0}\" --user-data-dir=\"{1}\" --start-maximized --disable-infobars --no-first-run --no-default-browser-check --new-window --kiosk-printing --no-proxy-server",
+                        "--app=\"{0}\" --user-data-dir=\"{1}\" --start-maximized --disable-infobars --disable-translate --disable-features=Translate,TranslateUI,TranslateSubFrames,msTranslate,EdgeTranslate --no-first-run --no-default-browser-check --new-window --kiosk-printing --no-proxy-server",
                         url,
                         profileDir
                     );
@@ -407,15 +407,47 @@ namespace PCBBarcodePrint
         {
             try
             {
-                string prefPath = Path.Combine(profileDir, "Default", "Preferences");
+                string defaultDir = Path.Combine(profileDir, "Default");
+                if (!Directory.Exists(defaultDir))
+                {
+                    Directory.CreateDirectory(defaultDir);
+                }
+
+                string prefPath = Path.Combine(defaultDir, "Preferences");
                 if (File.Exists(prefPath))
                 {
                     string json = File.ReadAllText(prefPath);
+                    bool modified = false;
+
                     if (json.Contains("\"maximized\":false"))
                     {
                         json = json.Replace("\"maximized\":false", "\"maximized\":true");
+                        modified = true;
+                    }
+
+                    if (json.Contains("\"translate\":{\"enabled\":true"))
+                    {
+                        json = json.Replace("\"translate\":{\"enabled\":true", "\"translate\":{\"enabled\":false");
+                        modified = true;
+                    }
+                    else if (!json.Contains("\"translate\":"))
+                    {
+                        int braceIdx = json.IndexOf('{');
+                        if (braceIdx >= 0)
+                        {
+                            json = json.Substring(0, braceIdx + 1) + "\"translate\":{\"enabled\":false}," + json.Substring(braceIdx + 1);
+                            modified = true;
+                        }
+                    }
+
+                    if (modified)
+                    {
                         File.WriteAllText(prefPath, json);
                     }
+                }
+                else
+                {
+                    File.WriteAllText(prefPath, "{\"translate\":{\"enabled\":false},\"browser\":{\"window_placement\":{\"maximized\":true}}}");
                 }
             }
             catch { }

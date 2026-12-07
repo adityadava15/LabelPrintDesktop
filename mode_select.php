@@ -42,9 +42,10 @@ header("Location: Login1.php");
 exit;
 ?>
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en" translate="no" class="notranslate">
 <head>
   <meta charset="UTF-8">
+  <meta name="google" content="notranslate">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Pilih Mode - PCB Barcode Print</title>
   <link rel="icon" type="image/x-icon" href="IMG/favicon.ico">

@@ -1279,6 +1279,8 @@ if (isset($_POST['print']) || isset($_POST['print_ev_charger'])) {
         $allBatchRows = [];
         $unprintedRows = [];
         while ($r = $res->fetch_assoc()) {
+            $r['nomor'] = trim((string) $r['nomor']);
+            if ($r['nomor'] === '') continue;
             $allBatchRows[] = $r;
             if ((int)$r['is_printed'] === 0) {
                 $unprintedRows[] = $r;
@@ -1328,7 +1330,10 @@ if (isset($_POST['print']) || isset($_POST['print_ev_charger'])) {
         $res = $koneksi->query("SELECT nomor FROM nomor_barcode WHERE batch_id=$batch_id ORDER BY id ASC");
         $numbers = [];
         while ($r = $res->fetch_assoc()) {
-            $numbers[] = $r['nomor'];
+            $cleanNum = trim((string) $r['nomor']);
+            if ($cleanNum !== '') {
+                $numbers[] = $cleanNum;
+            }
         }
     }
 
@@ -1376,7 +1381,12 @@ w.document.write(`
   .page {
     width: 79.95mm;
     height: 34.03mm;
+    max-height: 34.03mm;
     margin-top: 0;
+    overflow: hidden;
+    box-sizing: border-box;
+    page-break-inside: avoid;
+    break-inside: avoid;
     page-break-after: always;
     break-after: page;
     position: relative;
@@ -1542,7 +1552,8 @@ w.document.write('<script>');
         foreach ($chunks as $pageIndex => $chunk) {
             foreach ($chunk as $i => $num) {
                 $id = "code{$pageIndex}_{$i}";
-                echo "w.document.write('JsBarcode(\"#{$id}\",\"{$num}\",{format:\"CODE128\",displayValue:false,fontSize:11,height:53.5,width:3});');\n";
+                $safeJsNum = json_encode((string) $num, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                echo "w.document.write(" . json_encode("try{JsBarcode(\"#{$id}\",{$safeJsNum},{format:\"CODE128\",displayValue:false,fontSize:11,height:53.5,width:3});}catch(e){}", JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . ");\n";
             }
         }
 ?>
@@ -1910,8 +1921,8 @@ npWin.document.write('<script>');
 npWin.document.write('(function(){');
 npWin.document.write('var barcodeLib = window.JsBarcode || (window.opener && window.opener.JsBarcode);');
 <?php foreach ($nameplatePages as $pageIndex => $pageNumbers): ?>
-<?php foreach ($pageNumbers as $idx => $rawNumber): ?>
-npWin.document.write('if (barcodeLib) { barcodeLib("#np_barcode_<?= $pageIndex ?>_<?= $idx ?>","<?= $rawNumber ?>",{format:"CODE128",displayValue:false,height:26,width:1.8,margin:0}); }');
+<?php foreach ($pageNumbers as $idx => $rawNumber): $safeNpJs = json_encode((string) $rawNumber, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); ?>
+npWin.document.write(<?= json_encode("if (barcodeLib) { try { barcodeLib(\"#np_barcode_{$pageIndex}_{$idx}\",{$safeNpJs},{format:\"CODE128\",displayValue:false,height:26,width:1.8,margin:0}); } catch(e) {} }", JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>);
 <?php endforeach; ?>
 <?php endforeach; ?>
 		npWin.document.write('Array.prototype.forEach.call(document.querySelectorAll(\"svg[id^=\\\"np_barcode_\\\"]\"), function(svg) { svg.setAttribute(\"shape-rendering\", \"crispEdges\"); svg.setAttribute(\"vector-effect\", \"non-scaling-stroke\"); });');
@@ -2097,9 +2108,10 @@ if ($recordType === 'nameplate') {
 }
 ?>
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en" translate="no" class="notranslate">
 <head>
   <meta charset="UTF-8">
+  <meta name="google" content="notranslate">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PCB Barcode Print Generator</title>
   <link rel="stylesheet" href="loading-swirling.css?v=<?= file_exists(__DIR__ . '/loading-swirling.css') ? filemtime(__DIR__ . '/loading-swirling.css') : time() ?>">
@@ -2219,7 +2231,11 @@ if ($recordType === 'nameplate') {
         var targets = targetDoc.querySelectorAll(query);
 
         Array.prototype.forEach.call(targets, function (target) {
-          render(target, target.getAttribute("data-qr"));
+          try {
+            render(target, target.getAttribute("data-qr"));
+          } catch (e) {
+            console.warn("QR render error:", e);
+          }
         });
       }
 
@@ -6222,7 +6238,7 @@ if ($recordType === 'nameplate') {
 
   <script>
     function parseCustomData(textareaValue) {
-      var lines = textareaValue.split('\n');
+      var lines = String(textareaValue || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
       var result = [];
       
       var copyInput = document.getElementById("customCopyCount");
@@ -6251,7 +6267,7 @@ if ($recordType === 'nameplate') {
         var parts = line.split('|');
         var main = parts[0] ? parts[0].trim() : '';
         var subtitle = parts[1] ? parts[1].trim() : '';
-        var qr = parts[2] ? parts[2].trim() : '';
+        var qr = parts.length > 2 ? parts.slice(2).join('|').trim() : '';
 
         if (layout === 'ke_modem') {
           if (!subtitle && main) {
@@ -6301,7 +6317,12 @@ if ($recordType === 'nameplate') {
           .page {
             width: 79.95mm;
             height: 34.03mm;
+            max-height: 34.03mm;
             margin-top: 0;
+            overflow: hidden;
+            box-sizing: border-box;
+            page-break-inside: avoid;
+            break-inside: avoid;
             page-break-after: always;
             break-after: page;
             position: relative;
@@ -7295,7 +7316,7 @@ if ($recordType === 'nameplate') {
           chunk.forEach(function(item, idx) {
             if (generateBarcode && item.main) {
               var id = "code_" + pageIndex + "_" + idx;
-              w.document.write('JsBarcode("#' + id + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, fontSize:11, height:54.5, width:3});');
+              w.document.write('try{JsBarcode("#' + id + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, fontSize:11, height:54.5, width:3});}catch(e){}');
             }
           });
         });
@@ -7316,7 +7337,7 @@ if ($recordType === 'nameplate') {
             if (generateBarcode && item.main) {
               var svgId = "custom_barcode_" + pageIndex + "_" + idx;
               var bcHeight = Math.max(15, Math.round(heightVal * 1.2));
-              w.document.write('JsBarcode("#' + svgId + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, height:' + bcHeight + ', width:1.5, margin:0});');
+              w.document.write('try{JsBarcode("#' + svgId + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, height:' + bcHeight + ', width:1.5, margin:0});}catch(e){}');
             }
           });
         });
@@ -7330,7 +7351,7 @@ if ($recordType === 'nameplate') {
           pageItems.forEach(function(item, idx) {
             if (generateBarcode && item.main) {
               var svgId = "np_barcode_" + pageIndex + "_" + idx;
-              w.document.write('JsBarcode("#' + svgId + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, height:26, width:1.8, margin:0});');
+              w.document.write('try{JsBarcode("#' + svgId + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, height:26, width:1.8, margin:0});}catch(e){}');
             }
           });
         });
@@ -7841,7 +7862,7 @@ if ($recordType === 'nameplate') {
       }
 
       function parseSnItem(raw) {
-        var clean = String(raw || "").trim();
+        var clean = String(raw || "").replace(/^\uFEFF/, "").trim();
         if (!clean) return null;
 
         var line1 = "";
@@ -7905,7 +7926,7 @@ if ($recordType === 'nameplate') {
           }
         } else {
           var text = snManualTextarea ? snManualTextarea.value : "";
-          var lines = text.split("\n");
+          var lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
           for (var j = 0; j < lines.length; j++) {
             var parsed = parseSnItem(lines[j]);
             if (parsed) {
@@ -7935,7 +7956,7 @@ if ($recordType === 'nameplate') {
         }
 
         var html = '';
-        var previewLimit = Math.min(items.length, 50);
+        var previewLimit = Math.min(items.length, 300);
         for (var idx = 0; idx < previewLimit; idx++) {
           var item = items[idx];
           for (var c = 0; c < Math.min(copies, 2); c++) {
@@ -8006,7 +8027,9 @@ if ($recordType === 'nameplate') {
         var offsetY = parseFloat(snOffsetY ? snOffsetY.value : 5);
         if (isNaN(offsetY)) offsetY = 5;
 
-        var pageHeight = (mode === "continuous") ? "32mm" : "28mm";
+        var pageHeightMm = (mode === "continuous") ? 32 : 28;
+        var pageHeight = pageHeightMm + "mm";
+        var maxSnRowMm = Math.max(16, pageHeightMm - Math.max(0, offsetY) - 0.2).toFixed(2);
         var totalPrinted = items.length * copies;
 
         // AJAX log save
@@ -8026,15 +8049,15 @@ if ($recordType === 'nameplate') {
           return;
         }
 
-        w.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Print SN EV Charge</title>');
+        w.document.write('<!DOCTYPE html><html lang="en" translate="no" class="notranslate"><head><meta charset="UTF-8"><meta name="google" content="notranslate"><title>Print SN EV Charge</title>');
         w.document.write('<style>');
-        w.document.write('@page { size: 80mm ' + pageHeight + '; margin: 0; }');
+        w.document.write('@page { size: 80mm ' + pageHeight + '; margin: 0 !important; }');
         w.document.write('* { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }');
 
 
-        w.document.write('@media print { body { background: #fff !important; width: 80mm; } .ev-sn-sticker { page-break-after: always; break-after: page; box-shadow: none !important; border: none !important; } .screen-btn-bar { display: none !important; } }');
-        w.document.write('.ev-sn-sticker { width: 80mm; height: 28mm; background: #ffffff; color: #000000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; padding: 0 3.2mm; display: flex; flex-direction: row; align-items: flex-start; overflow: hidden; box-sizing: border-box; }');
-        w.document.write('.ev-sn-content-row { display: flex; flex-direction: row; align-items: center; width: 100%; height: 21mm; margin-top: ' + offsetY + 'mm; }');
+        w.document.write('@media print { html, body { background: #fff !important; width: 80mm; margin: 0 !important; padding: 0 !important; } .ev-sn-sticker { page-break-inside: avoid; break-inside: avoid; page-break-after: always; break-after: page; box-shadow: none !important; border: none !important; } .ev-sn-sticker:last-of-type { page-break-after: auto !important; break-after: auto !important; } .screen-btn-bar { display: none !important; } }');
+        w.document.write('.ev-sn-sticker { width: 80mm; height: ' + pageHeight + '; max-height: ' + pageHeight + '; background: #ffffff; color: #000000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; padding: 0 3.2mm; display: flex; flex-direction: row; align-items: flex-start; overflow: hidden; box-sizing: border-box; }');
+        w.document.write('.ev-sn-content-row { display: flex; flex-direction: row; align-items: center; width: 100%; height: 21mm; max-height: ' + maxSnRowMm + 'mm; margin-top: ' + offsetY + 'mm; overflow: hidden; }');
         w.document.write('.ev-sn-qr { width: 20mm; height: 20mm; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }');
         w.document.write('.ev-sn-qr svg { width: 100%; height: 100%; display: block; }');
         w.document.write('.ev-sn-info { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: space-between; padding-left: 3.5mm; overflow: hidden; box-sizing: border-box; text-align: left; }');

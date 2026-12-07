@@ -72,33 +72,123 @@
     return Math.max(minPt, Math.min(maxPt, Math.floor(best * 4) / 4));
   }
 
+  /**
+   * Parser fleksibel untuk mode Daftar / Paste (mendukung pemisah '|', Tab Excel, atau ';').
+   * Memprioritaskan '|' terlebih dahulu agar karakter Tab tidak sengaja di Notepad tidak merusak kolom.
+   */
   function parseListLine(rawLine) {
-    var clean = String(rawLine || "").trim();
+    var clean = String(rawLine || "").replace(/^\uFEFF/, "").trim();
     if (!clean) return null;
 
     var cols;
-    if (clean.indexOf("\t") !== -1) {
-      cols = clean.split("\t");
-    } else if (clean.indexOf("|") !== -1) {
+    if (clean.indexOf("|") !== -1) {
       cols = clean.split("|");
-    } else if (clean.indexOf(";") !== -1) {
-      cols = clean.split(";");
-    } else {
-      cols = [clean];
+      return {
+        machineId: String(cols[0] || "").trim(),
+        machineType: String(cols[1] || "").trim() || "-",
+        machineBrand: String(cols[2] || "").trim() || "-",
+        qrLink: cols.length > 3 ? String(cols.slice(3).join("|")).trim() : ""
+      };
     }
 
-    var idVal = String(cols[0] || "").trim();
-    if (!idVal) return null;
+    if (clean.indexOf("\t") !== -1) {
+      cols = clean.split("\t");
+      return {
+        machineId: String(cols[0] || "").trim(),
+        machineType: String(cols[1] || "").trim() || "-",
+        machineBrand: String(cols[2] || "").trim() || "-",
+        qrLink: cols.length > 3 ? String(cols.slice(3).join("\t")).trim() : ""
+      };
+    }
 
-    var typeVal = String(cols[1] || "").trim() || "-";
-    var brandVal = String(cols[2] || "").trim() || "-";
-    var linkVal = String(cols[3] || "").trim();
+    var urlIdx = clean.search(/https?:\/\//i);
+    var prefixPart = urlIdx >= 0 ? clean.substring(0, urlIdx) : clean;
+    if (prefixPart.indexOf(";") !== -1) {
+      cols = clean.split(";");
+      return {
+        machineId: String(cols[0] || "").trim(),
+        machineType: String(cols[1] || "").trim() || "-",
+        machineBrand: String(cols[2] || "").trim() || "-",
+        qrLink: cols.length > 3 ? String(cols.slice(3).join(";")).trim() : ""
+      };
+    }
 
     return {
-      machineId: idVal,
-      machineType: typeVal,
-      machineBrand: brandVal,
-      qrLink: linkVal
+      machineId: clean,
+      machineType: "-",
+      machineBrand: "-",
+      qrLink: ""
+    };
+  }
+
+  /**
+   * Parser ketat khusus Import File .TXT sesuai standar format:
+   * ID | Tipe Mesin | Brand | http://... (atau https://...)
+   * Contoh: AC1 | AC Stand | Changhong CFS-45KA | http://192.168.89.16:4000/machine-info?id=machine-6072d636-...
+   */
+  function parseTxtFileContent(rawText) {
+    var normalized = String(rawText || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    var lines = normalized.split("\n");
+    var validItems = [];
+    var invalidLines = [];
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+
+      if (line.indexOf("|") === -1) {
+        invalidLines.push({
+          lineNumber: i + 1,
+          raw: line,
+          reason: "Tidak menggunakan pemisah '|'"
+        });
+        continue;
+      }
+
+      var parts = line.split("|");
+      if (parts.length < 4) {
+        invalidLines.push({
+          lineNumber: i + 1,
+          raw: line,
+          reason: "Jumlah kolom kurang dari 4 (harus: ID | Tipe | Brand | Link)"
+        });
+        continue;
+      }
+
+      var idVal = String(parts[0] || "").trim();
+      var typeVal = String(parts[1] || "").trim();
+      var brandVal = String(parts[2] || "").trim();
+      var linkVal = String(parts.slice(3).join("|") || "").trim();
+
+      if (!idVal || !typeVal || !brandVal || !linkVal) {
+        invalidLines.push({
+          lineNumber: i + 1,
+          raw: line,
+          reason: "Ada kolom yang kosong"
+        });
+        continue;
+      }
+
+      if (!/^https?:\/\/\S+/i.test(linkVal)) {
+        invalidLines.push({
+          lineNumber: i + 1,
+          raw: line,
+          reason: "Kolom ke-4 harus berupa link http:// atau https://"
+        });
+        continue;
+      }
+
+      validItems.push({
+        machineId: idVal,
+        machineType: typeVal,
+        machineBrand: brandVal,
+        qrLink: linkVal
+      });
+    }
+
+    return {
+      validItems: validItems,
+      invalidLines: invalidLines
     };
   }
 
@@ -115,8 +205,10 @@
 
     var tabBtnForm = document.getElementById("mchTabBtnForm");
     var tabBtnList = document.getElementById("mchTabBtnList");
+    var tabBtnTxt = document.getElementById("mchTabBtnTxt");
     var panelFormMode = document.getElementById("mchPanelFormMode");
     var panelListMode = document.getElementById("mchPanelListMode");
+    var panelTxtMode = document.getElementById("mchPanelTxtMode");
 
     var mchIdInput = document.getElementById("mchIdInput");
     var mchTypeInput = document.getElementById("mchTypeInput");
@@ -131,6 +223,17 @@
 
     var mchListTextarea = document.getElementById("mchListTextarea");
     var mchBtnLoadExample = document.getElementById("mchBtnLoadExample");
+    var mchBtnQuickImportTxt = document.getElementById("mchBtnQuickImportTxt");
+
+    var mchTxtFileInput = document.getElementById("mchTxtFileInput");
+    var mchTxtDropzone = document.getElementById("mchTxtDropzone");
+    var mchTxtDropTitle = document.getElementById("mchTxtDropTitle");
+    var mchTxtStatusBox = document.getElementById("mchTxtStatusBox");
+    var mchBtnBrowseTxt = document.getElementById("mchBtnBrowseTxt");
+    var mchBtnDownloadSampleTxt = document.getElementById("mchBtnDownloadSampleTxt");
+    var mchTxtEditActions = document.getElementById("mchTxtEditActions");
+    var mchBtnViewImportedList = document.getElementById("mchBtnViewImportedList");
+    var mchBtnClearTxt = document.getElementById("mchBtnClearTxt");
 
     var mchHeaderText = document.getElementById("mchHeaderText");
     var mchIdPrefix = document.getElementById("mchIdPrefix");
@@ -143,22 +246,21 @@
     var mchSizeLabel = document.getElementById("mchSizeLabel");
 
     var currentMode = "form";
+    var importedTxtItems = [];
+    var importedTxtFileName = "";
+
+    var ACTIVE_TAB_STYLE = "padding: 8px 6px !important; font-size: 12px !important; background: var(--studio-primary) !important; border-color: var(--studio-primary) !important; color: #ffffff !important;";
+    var INACTIVE_TAB_STYLE = "padding: 8px 6px !important; font-size: 12px !important;";
 
     function setModeTabActive(mode) {
       currentMode = mode;
-      var isForm = (mode === "form");
-      if (tabBtnForm) {
-        tabBtnForm.style.cssText = isForm
-          ? "background: var(--studio-primary) !important; border-color: var(--studio-primary) !important; color: #ffffff !important;"
-          : "";
-      }
-      if (tabBtnList) {
-        tabBtnList.style.cssText = !isForm
-          ? "background: var(--studio-primary) !important; border-color: var(--studio-primary) !important; color: #ffffff !important;"
-          : "";
-      }
-      if (panelFormMode) panelFormMode.style.display = isForm ? "block" : "none";
-      if (panelListMode) panelListMode.style.display = !isForm ? "block" : "none";
+      if (tabBtnForm) tabBtnForm.style.cssText = (mode === "form") ? ACTIVE_TAB_STYLE : INACTIVE_TAB_STYLE;
+      if (tabBtnList) tabBtnList.style.cssText = (mode === "list") ? ACTIVE_TAB_STYLE : INACTIVE_TAB_STYLE;
+      if (tabBtnTxt) tabBtnTxt.style.cssText = (mode === "txt") ? ACTIVE_TAB_STYLE : INACTIVE_TAB_STYLE;
+
+      if (panelFormMode) panelFormMode.style.display = (mode === "form") ? "block" : "none";
+      if (panelListMode) panelListMode.style.display = (mode === "list") ? "block" : "none";
+      if (panelTxtMode) panelTxtMode.style.display = (mode === "txt") ? "block" : "none";
       updatePreview();
     }
 
@@ -176,6 +278,110 @@
         return "";
       }
       return rawLink.replace(/\{id\}/gi, machineId);
+    }
+
+    function showTxtStatus(type, htmlMsg) {
+      if (!mchTxtStatusBox) return;
+      if (!type || !htmlMsg) {
+        mchTxtStatusBox.className = "mch-txt-status";
+        mchTxtStatusBox.innerHTML = "";
+        mchTxtStatusBox.style.display = "none";
+        return;
+      }
+      mchTxtStatusBox.style.display = "block";
+      mchTxtStatusBox.className = "mch-txt-status is-" + type;
+      mchTxtStatusBox.innerHTML = htmlMsg;
+    }
+
+    function handleTxtFileObject(file) {
+      if (!file) return;
+      var fileName = String(file.name || "daftar_mesin.txt");
+      if (!/\.txt$/i.test(fileName) && file.type && file.type.indexOf("text") === -1) {
+        setModeTabActive("txt");
+        showTxtStatus("err", "&#10060; File <strong>" + escapeHtml(fileName) + "</strong> bukan file <code>.txt</code>. Harap pilih file teks (<code>.txt</code>).");
+        return;
+      }
+
+      var reader = new FileReader();
+      reader.onload = function (evt) {
+        var content = evt && evt.target ? String(evt.target.result || "") : "";
+        var result = parseTxtFileContent(content);
+
+        if (result.validItems.length === 0) {
+          importedTxtItems = [];
+          importedTxtFileName = "";
+          if (mchTxtDropTitle) {
+            mchTxtDropTitle.textContent = "Klik untuk Pilih File .TXT atau Tarik File ke Sini";
+          }
+          if (mchTxtEditActions) {
+            mchTxtEditActions.style.display = "none";
+          }
+          setModeTabActive("txt");
+
+          var firstBad = result.invalidLines.length > 0
+            ? ("<br>Contoh baris tidak sesuai (Baris " + result.invalidLines[0].lineNumber + "): <code>" + escapeHtml(result.invalidLines[0].raw.substring(0, 70)) + "</code> — " + escapeHtml(result.invalidLines[0].reason))
+            : "";
+
+          showTxtStatus(
+            "err",
+            "&#10060; <strong>Format file .txt tidak sesuai!</strong> Tidak ditemukan baris valid di <strong>" + escapeHtml(fileName) + "</strong>.<br>" +
+            "Pastikan setiap baris berformat: <code>ID | Tipe Mesin | Brand | http://...</code>" + firstBad
+          );
+          alert(
+            "Format file .txt tidak sesuai!\n\n" +
+            "Format wajib per baris:\n" +
+            "ID | Tipe Mesin | Brand | http://...\n\n" +
+            "Contoh:\n" +
+            "AC1 | AC Stand | Changhong CFS-45KA | http://192.168.89.16:4000/machine-info?id=machine-6072d636-3168-4f21-8ed0-94eaee36b3bd"
+          );
+          return;
+        }
+
+        importedTxtItems = result.validItems;
+        importedTxtFileName = fileName;
+
+        // Sinkronkan juga ke textarea Daftar agar operator dapat memeriksa / mengedit bila perlu
+        if (mchListTextarea) {
+          mchListTextarea.value = importedTxtItems.map(function (it) {
+            return it.machineId + " | " + it.machineType + " | " + it.machineBrand + " | " + it.qrLink;
+          }).join("\n");
+        }
+
+        if (mchTxtDropTitle) {
+          mchTxtDropTitle.textContent = "File Aktif: " + fileName + " (" + importedTxtItems.length + " Mesin)";
+        }
+        if (mchTxtEditActions) {
+          mchTxtEditActions.style.display = "grid";
+        }
+
+        if (result.invalidLines.length > 0) {
+          var skippedPreview = result.invalidLines.slice(0, 4).map(function (b) {
+            return "Baris " + b.lineNumber + " (" + b.reason + ")";
+          }).join(", ");
+          if (result.invalidLines.length > 4) {
+            skippedPreview += ", +" + (result.invalidLines.length - 4) + " baris lainnya";
+          }
+          showTxtStatus(
+            "warn",
+            "&#9888; Berhasil memuat <strong>" + importedTxtItems.length + " data mesin</strong> dari <strong>" + escapeHtml(fileName) + "</strong>.<br>" +
+            "Ada <strong>" + result.invalidLines.length + " baris dilewati</strong> karena format tidak sesuai: " + escapeHtml(skippedPreview) + "."
+          );
+        } else {
+          showTxtStatus(
+            "ok",
+            "&#10004; Berhasil mengimpor <strong>" + importedTxtItems.length + " data mesin</strong> dari <strong>" + escapeHtml(fileName) + "</strong>. Seluruh data siap dicetak berurutan tanpa skip."
+          );
+        }
+
+        setModeTabActive("txt");
+      };
+
+      reader.onerror = function () {
+        setModeTabActive("txt");
+        showTxtStatus("err", "&#10060; Gagal membaca file <strong>" + escapeHtml(fileName) + "</strong>.");
+      };
+
+      reader.readAsText(file, "UTF-8");
     }
 
     function getMachineItems() {
@@ -208,7 +414,7 @@
             var tmp = sNum; sNum = eNum; eNum = tmp;
           }
 
-          var limit = Math.min(eNum - sNum + 1, 500);
+          var limit = Math.min(eNum - sNum + 1, 1000);
           for (var i = 0; i < limit; i++) {
             var fullId = rawId + padZero(sNum + i, digits);
             items.push({
@@ -219,12 +425,16 @@
             });
           }
         }
+      } else if (currentMode === "txt") {
+        for (var k = 0; k < importedTxtItems.length; k++) {
+          items.push(importedTxtItems[k]);
+        }
       } else {
         var text = mchListTextarea ? mchListTextarea.value : "";
-        var lines = text.split("\n");
+        var lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
         for (var j = 0; j < lines.length; j++) {
           var parsed = parseListLine(lines[j]);
-          if (parsed) {
+          if (parsed && parsed.machineId) {
             items.push(parsed);
           }
         }
@@ -293,8 +503,8 @@
         html += '        <div class="mch-header-spacer" style="height: 0.5mm;"></div>';
       }
       html += '        <div class="mch-main-box" style="display: flex; flex-direction: column; justify-content: center; gap: ' + rowGapMm + 'mm; margin: 0;">';
-      html += '          <div class="mch-type-line" style="font-family: Arial, \'Arial Black\', sans-serif; font-size: ' + typeFontPt + 'pt; font-weight: 900; color: #000; letter-spacing: 0.005em; line-height: 1.13; padding-bottom: 0.1mm; white-space: nowrap;">' + escapeHtml(item.machineType) + "</div>";
-      html += '          <div class="mch-brand-line" style="font-family: Arial, \'Arial Black\', sans-serif; font-size: ' + brandFontPt + 'pt; font-weight: 900; color: #000; letter-spacing: 0.005em; line-height: 1.13; padding-bottom: 0.1mm; white-space: nowrap;">' + escapeHtml(item.machineBrand) + "</div>";
+      html += '          <div class="mch-type-line" style="font-family: Arial, \'Arial Black\', sans-serif; font-size: ' + typeFontPt + 'pt; font-weight: 900; color: #000; letter-spacing: 0.005em; line-height: 1.13; padding-bottom: 0.1mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(item.machineType) + "</div>";
+      html += '          <div class="mch-brand-line" style="font-family: Arial, \'Arial Black\', sans-serif; font-size: ' + brandFontPt + 'pt; font-weight: 900; color: #000; letter-spacing: 0.005em; line-height: 1.13; padding-bottom: 0.1mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(item.machineBrand) + "</div>";
       html += "        </div>";
       html += '        <div class="mch-footer-line" style="font-family: Arial, sans-serif; font-size: ' + idFontPt + 'pt; font-weight: 700; color: #111; line-height: 1.1; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(fullIdText) + "</div>";
       html += "      </div>";
@@ -317,12 +527,15 @@
       }
 
       if (items.length === 0) {
-        previewScrollArea.innerHTML = '<div style="color: #9ca3af; font-size: 14px; padding: 30px; text-align: center;">Tidak ada data ID Mesin untuk ditampilkan.</div>';
+        var emptyHint = (currentMode === "txt")
+          ? "Silakan pilih atau tarik file <strong>.txt</strong> dengan format:<br><code>ID | Tipe Mesin | Brand | http://...</code>"
+          : "Tidak ada data ID Mesin untuk ditampilkan.";
+        previewScrollArea.innerHTML = '<div style="color: #9ca3af; font-size: 13.5px; padding: 30px; text-align: center; line-height: 1.6;">' + emptyHint + "</div>";
         return;
       }
 
       var html = "";
-      var previewLimit = Math.min(items.length, 50);
+      var previewLimit = Math.min(items.length, 300);
       for (var idx = 0; idx < previewLimit; idx++) {
         var item = items[idx];
         for (var c = 0; c < Math.min(copies, 2); c++) {
@@ -330,7 +543,7 @@
         }
       }
       if (items.length > previewLimit) {
-        html += '<div style="color: #cbd5e1; font-size: 12px; margin-top: 8px;">(Menampilkan preview ' + previewLimit + " dari " + items.length + " ID Mesin)</div>";
+        html += '<div style="color: #cbd5e1; font-size: 12px; margin-top: 8px; width: 100%; text-align: center;">(Menampilkan preview ' + previewLimit + " dari " + items.length + " ID Mesin — seluruh " + items.length + " data tetap akan dicetak lengkap)</div>";
       }
 
       previewScrollArea.innerHTML = html;
@@ -343,7 +556,9 @@
     function printMachineLabels() {
       var items = getMachineItems();
       if (items.length === 0) {
-        alert("Tidak ada data ID Mesin untuk dicetak.");
+        alert(currentMode === "txt"
+          ? "Belum ada file .txt yang diimpor. Silakan pilih file .txt terlebih dahulu."
+          : "Tidak ada data ID Mesin untuk dicetak.");
         return;
       }
 
@@ -365,7 +580,9 @@
       var offsetY = parseFloat(mchOffsetY ? mchOffsetY.value : 5);
       if (isNaN(offsetY)) offsetY = 5;
 
-      var pageHeight = (mode === "continuous") ? "32mm" : "28mm";
+      var pageHeightMm = (mode === "continuous") ? 32 : 28;
+      var pageHeight = pageHeightMm + "mm";
+      var maxRowHeightMm = Math.max(16, pageHeightMm - Math.max(0, offsetY) - 0.2).toFixed(2);
       var totalPrinted = items.length * copies;
 
       try {
@@ -386,18 +603,18 @@
         return;
       }
 
-      w.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Print ID Mesin</title>');
+      w.document.write('<!DOCTYPE html><html lang="en" translate="no" class="notranslate"><head><meta charset="UTF-8"><meta name="google" content="notranslate"><title>Print ID Mesin</title>');
       w.document.write("<style>");
-      w.document.write("@page { size: 80mm " + pageHeight + "; margin: 0; }");
+      w.document.write("@page { size: 80mm " + pageHeight + "; margin: 0 !important; }");
       w.document.write("* { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }");
-      w.document.write("@media print { body { background: #fff !important; width: 80mm; margin: 0; padding: 0; } .ev-sn-sticker { page-break-after: always; break-after: page; box-shadow: none !important; border: none !important; } .screen-btn-bar { display: none !important; } }");
-      w.document.write('.ev-sn-sticker { width: 80mm; height: 28mm; background: #ffffff; color: #000000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; padding: 0 1.8mm 0 2.0mm; display: flex; flex-direction: row; align-items: flex-start; overflow: hidden; box-sizing: border-box; }');
-      w.document.write(".mch-content-row { display: flex; flex-direction: row; align-items: center; width: 100%; height: auto; min-height: 23mm; margin-top: " + offsetY + "mm; }");
+      w.document.write("@media print { html, body { background: #fff !important; width: 80mm; margin: 0 !important; padding: 0 !important; } .ev-sn-sticker { page-break-inside: avoid; break-inside: avoid; page-break-after: always; break-after: page; box-shadow: none !important; border: none !important; } .ev-sn-sticker:last-of-type { page-break-after: auto !important; break-after: auto !important; } .screen-btn-bar { display: none !important; } }");
+      w.document.write('.ev-sn-sticker { width: 80mm; height: ' + pageHeight + '; max-height: ' + pageHeight + '; background: #ffffff; color: #000000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; padding: 0 1.8mm 0 2.0mm; display: flex; flex-direction: row; align-items: flex-start; overflow: hidden; box-sizing: border-box; }');
+      w.document.write(".mch-content-row { display: flex; flex-direction: row; align-items: center; width: 100%; height: 23mm; max-height: " + maxRowHeightMm + "mm; margin-top: " + offsetY + "mm; overflow: hidden; }");
       w.document.write(".mch-qr-box { width: 23mm; height: 23mm; flex-shrink: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }");
       w.document.write(".mch-qr-box svg { width: 100%; height: 100%; display: block; transform: scale(1.055); transform-origin: center center; }");
       w.document.write(".mch-right-wrap { flex: 1; min-width: 0; display: flex; flex-direction: row; align-items: stretch; }");
       w.document.write(".mch-divider { width: 0; height: auto; align-self: stretch; border-left: 1.45mm solid #000000; flex-shrink: 0; margin: 0 1.7mm; }");
-      w.document.write(".mch-info { flex: 1; min-width: 0; height: auto; display: flex; flex-direction: column; justify-content: center; gap: 1.0mm; box-sizing: border-box; text-align: left; }");
+      w.document.write(".mch-info { flex: 1; min-width: 0; height: auto; display: flex; flex-direction: column; justify-content: center; gap: 1.0mm; box-sizing: border-box; text-align: left; overflow: hidden; }");
       w.document.write("</style></head><body>");
       w.document.write('<div class="screen-btn-bar"><button class="screen-btn" onclick="window.print()">&#128438; Cetak Sekarang (Print)</button></div>');
 
@@ -411,19 +628,121 @@
       w.document.write('<script src="JS2/qrcode-generator.min.js"><\/script>');
       w.document.write('<script src="JS2/qrcode-offline.js"><\/script>');
       w.document.write("<script>");
-      w.document.write('if (window.QRCodeRuntime && typeof window.QRCodeRuntime.renderAll === "function") { window.QRCodeRuntime.renderAll(document, ".np-qr[data-qr]"); } else if (window.opener && window.opener.QRCodeRuntime) { window.opener.QRCodeRuntime.renderAll(document, ".np-qr[data-qr]"); }');
+      w.document.write('if (window.QRCodeRuntime && typeof window.QRCodeRuntime.renderAll === "function") { window.QRCodeRuntime.renderAll(container || document, ".np-qr[data-qr]"); } else if (window.opener && window.opener.QRCodeRuntime) { window.opener.QRCodeRuntime.renderAll(document, ".np-qr[data-qr]"); }');
       w.document.write("setTimeout(function() { window.print(); }, 250);");
       w.document.write("<\/script>");
       w.document.write("</body></html>");
       w.document.close();
     }
 
-    if (tabBtnForm && tabBtnList) {
+    if (tabBtnForm) {
       tabBtnForm.addEventListener("click", function () {
         setModeTabActive("form");
       });
+    }
+    if (tabBtnList) {
       tabBtnList.addEventListener("click", function () {
         setModeTabActive("list");
+      });
+    }
+    if (tabBtnTxt) {
+      tabBtnTxt.addEventListener("click", function () {
+        setModeTabActive("txt");
+      });
+    }
+
+    function openTxtFilePicker() {
+      if (mchTxtFileInput) {
+        mchTxtFileInput.value = "";
+        mchTxtFileInput.click();
+      }
+    }
+
+    if (mchBtnBrowseTxt) {
+      mchBtnBrowseTxt.addEventListener("click", openTxtFilePicker);
+    }
+    if (mchBtnQuickImportTxt) {
+      mchBtnQuickImportTxt.addEventListener("click", openTxtFilePicker);
+    }
+    if (mchTxtDropzone) {
+      mchTxtDropzone.addEventListener("click", openTxtFilePicker);
+      mchTxtDropzone.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openTxtFilePicker();
+        }
+      });
+      mchTxtDropzone.addEventListener("dragover", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        mchTxtDropzone.classList.add("is-dragover");
+      });
+      mchTxtDropzone.addEventListener("dragleave", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        mchTxtDropzone.classList.remove("is-dragover");
+      });
+      mchTxtDropzone.addEventListener("drop", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        mchTxtDropzone.classList.remove("is-dragover");
+        var files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length > 0) {
+          handleTxtFileObject(files[0]);
+        }
+      });
+    }
+
+    if (mchTxtFileInput) {
+      mchTxtFileInput.addEventListener("change", function () {
+        if (mchTxtFileInput.files && mchTxtFileInput.files.length > 0) {
+          handleTxtFileObject(mchTxtFileInput.files[0]);
+        }
+      });
+    }
+
+    if (mchBtnDownloadSampleTxt) {
+      mchBtnDownloadSampleTxt.addEventListener("click", function () {
+        var sampleLines = [
+          "AC1 | AC Stand | Changhong CFS-45KA | http://192.168.89.16:4000/machine-info?id=machine-6072d636-3168-4f21-8ed0-94eaee36b3bd",
+          "AC2 | AC Stand | Gree GVC-48TS(S)/I | http://192.168.89.16:4000/machine-info?id=machine-d8fdb1f5-3e75-4ebe-bbc9-49f1ebdaf1cc",
+          "AC3 | AC Stand | Gree GVC-48TS(S)/I | http://192.168.89.16:4000/machine-info?id=machine-e5b39f91-3f0d-4ff1-b0d9-931632eb98ef",
+          "AC4 | AC Stand | Changhong CFS-45KA | http://192.168.89.16:4000/machine-info?id=machine-2c4a7fcb-c4c0-4006-8182-6dc73056cab3",
+          "AC5 | AC Stand | Gree GVC-48TS(S)/I | http://192.168.89.16:4000/machine-info?id=machine-82f78e32-3929-45ed-bf04-fe463e79bad4",
+          "AC6 | AC Split | N/A | http://192.168.89.16:4000/machine-info?id=machine-dd1d94eb-0233-41e7-810d-9fa81102a2f3"
+        ].join("\r\n");
+
+        var blob = new Blob([sampleLines], { type: "text/plain;charset=utf-8" });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "contoh_import_id_mesin.txt";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      });
+    }
+
+    if (mchBtnViewImportedList) {
+      mchBtnViewImportedList.addEventListener("click", function () {
+        setModeTabActive("list");
+      });
+    }
+
+    if (mchBtnClearTxt) {
+      mchBtnClearTxt.addEventListener("click", function () {
+        importedTxtItems = [];
+        importedTxtFileName = "";
+        if (mchTxtFileInput) mchTxtFileInput.value = "";
+        if (mchTxtDropTitle) {
+          mchTxtDropTitle.textContent = "Klik untuk Pilih File .TXT atau Tarik File ke Sini";
+        }
+        if (mchTxtEditActions) {
+          mchTxtEditActions.style.display = "none";
+        }
+        showTxtStatus("", "");
+        updatePreview();
       });
     }
 
@@ -439,6 +758,7 @@
         mchSizeLabel.textContent = (mchPrinterMode.value === "continuous")
           ? "80mm x 32mm include Gap 4mm"
           : "80mm x 28mm, Gap 4mm";
+        updatePreview();
       });
     }
 
@@ -450,9 +770,9 @@
       mchBtnLoadExample.addEventListener("click", function () {
         if (mchListTextarea) {
           mchListTextarea.value =
-            "MCH-001 | GK420t | ZEBRA | https://spec.hexing.local/machine/MCH-001\n" +
-            "MCH-002 | SM482 | HANWHA | https://spec.hexing.local/machine/MCH-002\n" +
-            "MCH-003 | NPM-D3 | PANASONIC | https://spec.hexing.local/machine/MCH-003";
+            "AC1 | AC Stand | Changhong CFS-45KA | http://192.168.89.16:4000/machine-info?id=machine-6072d636-3168-4f21-8ed0-94eaee36b3bd\n" +
+            "AC2 | AC Stand | Gree GVC-48TS(S)/I | http://192.168.89.16:4000/machine-info?id=machine-d8fdb1f5-3e75-4ebe-bbc9-49f1ebdaf1cc\n" +
+            "AC3 | AC Stand | Gree GVC-48TS(S)/I | http://192.168.89.16:4000/machine-info?id=machine-e5b39f91-3f0d-4ff1-b0d9-931632eb98ef";
         }
         setModeTabActive("list");
       });
@@ -472,6 +792,16 @@
         if (mchIdPrefix) mchIdPrefix.value = "Machine ID: ";
         if (mchCopies) mchCopies.value = "1";
         if (mchOffsetY) mchOffsetY.value = "5";
+        importedTxtItems = [];
+        importedTxtFileName = "";
+        if (mchTxtFileInput) mchTxtFileInput.value = "";
+        if (mchTxtDropTitle) {
+          mchTxtDropTitle.textContent = "Klik untuk Pilih File .TXT atau Tarik File ke Sini";
+        }
+        if (mchTxtEditActions) {
+          mchTxtEditActions.style.display = "none";
+        }
+        showTxtStatus("", "");
         syncRangeToggle();
         setModeTabActive("form");
       });

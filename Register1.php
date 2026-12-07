@@ -33,9 +33,10 @@ if (isset($_POST['register'])) {
 }
 ?>
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en" translate="no" class="notranslate">
 <head>
   <meta charset="UTF-8">
+  <meta name="google" content="notranslate">
   <title>Register - PCB Barcode Print</title>
   <link rel="icon" type="image/png" sizes="32x32" href="IMG/favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="IMG/favicon-16x16.png">

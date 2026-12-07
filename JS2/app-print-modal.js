@@ -678,6 +678,11 @@
         if (btnLabel) btnLabel.textContent = "Cetak Langsung";
       }
 
+      // Show Modal terlebih dahulu sebelum onRender agar getBoundingClientRect() pada OfflineTextRenderer
+      // selalu membaca dimensi nyata (tidak 0px saat pembukaan modal pertama kali)
+      overlayEl.classList.add("is-open");
+      document.body.style.overflow = "hidden";
+
       // Set zoom temporarily to 100% (1:1) before onRender so OfflineTextRenderer measures true unscaled dimensions
       this.setZoom(1.0);
 
@@ -702,10 +707,6 @@
 
       // Load Windows Printers list
       this.loadPrinters();
-
-      // Show Modal
-      overlayEl.classList.add("is-open");
-      document.body.style.overflow = "hidden";
 
       if (typeof global.hideAppLoadingScreen === "function") {
         requestAnimationFrame(function () {
@@ -772,14 +773,61 @@
         totalLabels: labelCount,
         totalPages: sheets.length,
         onRender: function (container) {
-          scriptBodies.forEach(function (src) {
+          var rawJsBarcode = window.JsBarcode;
+          var safeJsBarcode = function (target, value, opts) {
+            if (typeof rawJsBarcode !== "function") return;
             try {
-              var fn = new Function("container", "document", src);
-              fn(container, document);
-            } catch (err) {
-              console.warn("Script execution inside print sheet:", err);
+              var resolvedTarget = target;
+              if (typeof target === "string" && container) {
+                var foundInContainer = container.querySelector(target);
+                if (foundInContainer) {
+                  resolvedTarget = foundInContainer;
+                }
+              }
+              rawJsBarcode(resolvedTarget, value, opts);
+            } catch (bcErr) {
+              console.warn("JsBarcode item warning (skipped invalid symbol without aborting batch):", target, value, bcErr);
             }
-          });
+          };
+
+          var scopedDoc = {
+            querySelector: function (sel) {
+              return (container && container.querySelector(sel)) || document.querySelector(sel);
+            },
+            querySelectorAll: function (sel) {
+              if (container) {
+                var list = container.querySelectorAll(sel);
+                if (list && list.length > 0) return list;
+              }
+              return document.querySelectorAll(sel);
+            },
+            getElementById: function (id) {
+              if (container && id) {
+                var byAttr = container.querySelector('[id="' + String(id).replace(/"/g, '\\"') + '"]');
+                if (byAttr) return byAttr;
+              }
+              return document.getElementById(id);
+            },
+            createElement: function (tag) { return document.createElement(tag); },
+            createElementNS: function (ns, tag) { return document.createElementNS(ns, tag); },
+            defaultView: window
+          };
+
+          var prevWinJsBarcode = window.JsBarcode;
+          window.JsBarcode = safeJsBarcode;
+          try {
+            scriptBodies.forEach(function (src) {
+              try {
+                var fn = new Function("container", "document", "JsBarcode", src);
+                fn(container, scopedDoc, safeJsBarcode);
+              } catch (err) {
+                console.warn("Script execution inside print sheet:", err);
+              }
+            });
+          } finally {
+            window.JsBarcode = prevWinJsBarcode;
+          }
+
           if (window.OfflineTextRenderer && typeof window.OfflineTextRenderer.renderAll === "function") {
             window.OfflineTextRenderer.renderAll(container, ".hd-text[data-text]");
           }
@@ -1007,7 +1055,19 @@
       var select = document.getElementById("appPrintPrinterSelect");
       var targetPrinterName = (select && select.value) ? select.value : (selectedPrinter ? selectedPrinter.name : "");
 
-      if (btnLabel) btnLabel.textContent = "Mengirim ke Printer...";
+      var plannedTotalPages = activeSheetIndices.length * copies;
+      if (btnLabel) {
+        btnLabel.textContent = plannedTotalPages > 10
+          ? ("Mencetak " + plannedTotalPages + " hal (Anti-Skip)...")
+          : "Mengirim ke Printer...";
+      }
+      if (plannedTotalPages > 10) {
+        var statusStreaming = document.getElementById("appPrintPrinterStatusDesc");
+        if (statusStreaming) {
+          statusStreaming.className = "app-print-status-hint";
+          statusStreaming.textContent = "🛡️ Mengalirkan " + plannedTotalPages + " halaman secara bertahap agar buffer printer stabil & tidak ada label terlewat...";
+        }
+      }
 
       var rawPageSize = (currentConfig.pageSize || "79.95mm 34.03mm").trim();
       var twoLenMatch = rawPageSize.match(/^([0-9.]+\s*[a-z%]+)\s+([0-9.]+\s*[a-z%]+)$/i);
@@ -1210,8 +1270,8 @@
         if (watchToken !== AppPrinter._safetyWatchToken) return;
         AppPrinter._safetyWatchDelay = null;
         pollSafetyOnce();
-        AppPrinter._safetyWatchTimer = setInterval(pollSafetyOnce, 600);
-      }, 250);
+        AppPrinter._safetyWatchTimer = setInterval(pollSafetyOnce, 850);
+      }, 700);
     },
 
     stopActiveJobWatchdog: function () {
@@ -1514,6 +1574,9 @@
       if (overlayEl) {
         overlayEl.classList.remove("is-open");
         document.body.style.overflow = "";
+      }
+      if (pagesContainerEl && !isPrinting) {
+        pagesContainerEl.innerHTML = "";
       }
       var styleTag = document.getElementById("appPrintInjectedStyles");
       if (styleTag) {
