@@ -142,6 +142,7 @@ $koneksi->query(
         batch_id INT NOT NULL,
         nama_batch VARCHAR(255) NOT NULL,
         wo VARCHAR(100) NOT NULL,
+        manual_wo VARCHAR(100) DEFAULT NULL,
         printed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         username VARCHAR(100) DEFAULT NULL,
         INDEX idx_batch_id (batch_id),
@@ -218,6 +219,10 @@ $evUniqIdxRes = $koneksi->query("SHOW INDEX FROM `ev_charger_log_print` WHERE Ke
 if ($evUniqIdxRes && $evUniqIdxRes->num_rows > 0) {
     $koneksi->query("ALTER TABLE `ev_charger_log_print` DROP INDEX `uniq_batch_id`");
     $koneksi->query("ALTER TABLE `ev_charger_log_print` ADD INDEX idx_batch_id (batch_id)");
+}
+$evManualWoColExists = $koneksi->query("SHOW COLUMNS FROM `ev_charger_log_print` LIKE 'manual_wo'");
+if ($evManualWoColExists && $evManualWoColExists->num_rows === 0) {
+    $koneksi->query("ALTER TABLE `ev_charger_log_print` ADD COLUMN manual_wo VARCHAR(100) DEFAULT NULL AFTER wo");
 }
 
 function loadEvChargerTypeOptions($koneksi, $filePath)
@@ -1349,8 +1354,10 @@ if (isset($_POST['print']) || isset($_POST['print_ev_charger'])) {
             $username = isset($_SESSION['username']) ? $koneksi->real_escape_string($_SESSION['username']) : 'system';
             if ($isEvChargerPrint) {
                 $safeWo = $koneksi->real_escape_string($wo);
-                $sql = "INSERT INTO ev_charger_log_print (start_number, end_number, batch_id, nama_batch, wo, printed_at, username)
-                        VALUES ('$startPrinted','$endPrinted','$batch_id','$nama_batch','$safeWo',NOW(),'$username')";
+                $evManualWo = trim((string) ($_POST['ev_manual_wo'] ?? ''));
+                $safeManualWoSql = $evManualWo !== '' ? ("'" . $koneksi->real_escape_string($evManualWo) . "'") : "NULL";
+                $sql = "INSERT INTO ev_charger_log_print (start_number, end_number, batch_id, nama_batch, wo, manual_wo, printed_at, username)
+                        VALUES ('$startPrinted','$endPrinted','$batch_id','$nama_batch','$safeWo',$safeManualWoSql,NOW(),'$username')";
                 $koneksi->query($sql);
 
                 if (!empty($printedRowIds)) {
@@ -2060,7 +2067,7 @@ while ($nameplateRecordRes && $recordRowNp = $nameplateRecordRes->fetch_assoc())
     $nameplateRecordRows[] = $recordRowNp;
 }
 
-$evChargerRecordRes = $koneksi->query("SELECT nama_batch, printed_at, start_number, end_number, username FROM ev_charger_log_print ORDER BY printed_at DESC LIMIT 200");
+$evChargerRecordRes = $koneksi->query("SELECT nama_batch, manual_wo, printed_at, start_number, end_number, username FROM ev_charger_log_print ORDER BY printed_at DESC LIMIT 200");
 $evChargerRecordRows = [];
 while ($evChargerRecordRes && $recordRowEv = $evChargerRecordRes->fetch_assoc()) {
     $evChargerRecordRows[] = $recordRowEv;
@@ -4330,8 +4337,11 @@ if ($recordType === 'nameplate') {
                 <?php endif; ?>
 
                 <!-- Custom Text Selection Row (Type Meter & Date) -->
+                <?php if ($isEvChargerMenu): ?>
+                  <div class="studio-custom-text-wo-wrap">
+                <?php endif; ?>
                 <div class="studio-custom-text-box">
-                  <label class="studio-label" for="typeMeterSelect" style="font-weight: 600; font-size: 12.5px; margin-bottom: 6px; color: var(--studio-text);">Custom Text</label>
+                  <label class="studio-label" for="<?= $isEvChargerMenu ? 'evTypeNameSelect' : 'typeMeterSelect' ?>" style="font-weight: 600; font-size: 12.5px; margin-bottom: 6px; color: var(--studio-text);">Custom Text</label>
                   <div class="studio-custom-text-row">
                     <?php if ($isEvChargerMenu): ?>
                       <select id="evTypeNameSelect" name="ev_type_name" class="studio-select" required>
@@ -4355,6 +4365,13 @@ if ($recordType === 'nameplate') {
                     <input type="date" id="printDateInput" name="date" class="studio-input" value="<?= date('Y-m-d') ?>" required>
                   </div>
                 </div>
+                <?php if ($isEvChargerMenu): ?>
+                  <div class="studio-custom-text-box studio-manual-wo-box">
+                    <label class="studio-label" for="evManualWoInput" style="font-weight: 600; font-size: 12.5px; margin-bottom: 6px; color: var(--studio-text);">No. Work Order</label>
+                    <input type="text" id="evManualWoInput" name="ev_manual_wo" class="studio-input" placeholder="Masukkan No. Work Order" maxlength="100" autocomplete="off">
+                  </div>
+                  </div>
+                <?php endif; ?>
 
                 <!-- Bottom Actions Bar -->
                 <div class="studio-preview-actions">
@@ -4647,6 +4664,15 @@ if ($recordType === 'nameplate') {
                 printForm.submit();
               });
             }
+            <?php if ($isEvChargerMenu && $selectedBatchId): ?>
+            if (typeof window.initEvChargerRange === "function") {
+              window.initEvChargerRange({
+                allNumbers: <?= json_encode(array_values($allNumbers ?? [])) ?>,
+                unprintedNumbers: <?= json_encode(array_values($unprintedNumbers ?? [])) ?>,
+                allowPrinted: true
+              });
+            }
+            <?php endif; ?>
           })();
         </script>
       <?php elseif ($menu === 'nameplate'): ?>
@@ -5302,6 +5328,9 @@ if ($recordType === 'nameplate') {
                 <thead>
                   <tr>
                     <th>Record Batch</th>
+                    <?php if ($recordType === 'ev_charger'): ?>
+                      <th>No. Work Order</th>
+                    <?php endif; ?>
                     <th>Tanggal Print</th>
                     <th>Nomor Awal</th>
                     <th>Nomor Akhir</th>
@@ -5310,8 +5339,16 @@ if ($recordType === 'nameplate') {
                 </thead>
                 <tbody>
                   <?php foreach ($activeRecordRows as $recordItem): ?>
-                    <tr>
+                    <tr
+                      data-printed-date="<?= htmlspecialchars(date('Y-m-d', strtotime($recordItem['printed_at']))) ?>"
+                      data-start-number="<?= htmlspecialchars($recordItem['start_number']) ?>"
+                      data-end-number="<?= htmlspecialchars($recordItem['end_number']) ?>"
+                      data-manual-wo="<?= htmlspecialchars($recordItem['manual_wo'] ?? '') ?>"
+                    >
                       <td><?= htmlspecialchars($recordItem['nama_batch']) ?></td>
+                      <?php if ($recordType === 'ev_charger'): ?>
+                        <td><?= htmlspecialchars(($recordItem['manual_wo'] ?? '') !== '' ? $recordItem['manual_wo'] : '-') ?></td>
+                      <?php endif; ?>
                       <td><?= htmlspecialchars(date('Y-m-d H:i:s', strtotime($recordItem['printed_at']))) ?></td>
                       <td><?= htmlspecialchars($recordItem['start_number']) ?></td>
                       <td><?= htmlspecialchars($recordItem['end_number']) ?></td>
@@ -5407,10 +5444,11 @@ if ($recordType === 'nameplate') {
                     var dateQuery = dateInput ? normalize(dateInput.value) : "";
                     filteredRows = rows.filter(function (row) {
                       var cells = row.querySelectorAll("td");
-                      var printedDate = cells[1] ? normalize(cells[1].textContent).slice(0, 10) : "";
-                      var startNumber = cells[2] ? normalize(cells[2].textContent) : "";
-                      var endNumber = cells[3] ? normalize(cells[3].textContent) : "";
-                      var matchNumber = query === "" || startNumber.indexOf(query) !== -1 || endNumber.indexOf(query) !== -1;
+                      var printedDate = row.dataset.printedDate ? normalize(row.dataset.printedDate) : (cells[1] ? normalize(cells[1].textContent).slice(0, 10) : "");
+                      var startNumber = row.dataset.startNumber ? normalize(row.dataset.startNumber) : (cells[2] ? normalize(cells[2].textContent) : "");
+                      var endNumber = row.dataset.endNumber ? normalize(row.dataset.endNumber) : (cells[3] ? normalize(cells[3].textContent) : "");
+                      var manualWo = row.dataset.manualWo ? normalize(row.dataset.manualWo) : "";
+                      var matchNumber = query === "" || startNumber.indexOf(query) !== -1 || endNumber.indexOf(query) !== -1 || (manualWo !== "" && manualWo.indexOf(query) !== -1);
                       var matchDate = dateQuery === "" || printedDate === dateQuery;
                       return matchNumber && matchDate;
                     });

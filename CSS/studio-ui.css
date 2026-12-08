@@ -620,6 +620,40 @@ body.light-theme .studio-brand-version {
   width: 160px !important;
 }
 
+.studio-custom-text-wo-wrap {
+  display: flex !important;
+  align-items: stretch !important;
+  gap: 12px !important;
+  margin-top: 12px !important;
+  width: 100% !important;
+}
+
+.studio-custom-text-wo-wrap .studio-custom-text-box {
+  margin-top: 0 !important;
+  flex: 1.55 1 0 !important;
+  min-width: 0 !important;
+}
+
+.studio-custom-text-wo-wrap .studio-manual-wo-box {
+  flex: 1 1 220px !important;
+  min-width: 180px !important;
+}
+
+.studio-manual-wo-box .studio-input {
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+@media (max-width: 900px) {
+  .studio-custom-text-wo-wrap {
+    flex-wrap: wrap !important;
+  }
+  .studio-custom-text-wo-wrap .studio-custom-text-box,
+  .studio-custom-text-wo-wrap .studio-manual-wo-box {
+    flex: 1 1 100% !important;
+  }
+}
+
 .studio-preview-actions {
   display: flex !important;
   align-items: center !important;

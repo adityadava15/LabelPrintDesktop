@@ -292,10 +292,149 @@
     }
   }
 
+  function initEvChargerRange(opts) {
+    if (!opts) return;
+    var startInput = document.getElementById("evStartNumber");
+    var endInput = document.getElementById("evEndNumber");
+    var qtyInput = document.getElementById("evPrintQty");
+    if (!startInput || !endInput || !qtyInput) return;
+
+    var estimateEl = document.getElementById("evSheetsEstimate");
+    var allNumbers = Array.isArray(opts.allNumbers) ? opts.allNumbers.map(String) : [];
+    var unprintedNumbers = Array.isArray(opts.unprintedNumbers) ? opts.unprintedNumbers.map(String) : [];
+    var allowPrinted = !!opts.allowPrinted;
+
+    var unprintedLookup = Object.create(null);
+    for (var u = 0; u < unprintedNumbers.length; u++) {
+      unprintedLookup[unprintedNumbers[u]] = true;
+    }
+
+    function getRangeListFromStart(startVal) {
+      var sIdx = allNumbers.indexOf(startVal);
+      if (sIdx === -1) {
+        if (!allowPrinted) {
+          var uIdx = unprintedNumbers.indexOf(startVal);
+          if (uIdx !== -1) return unprintedNumbers.slice(uIdx);
+        }
+        return [];
+      }
+      if (allowPrinted) {
+        return allNumbers.slice(sIdx);
+      }
+      if (!unprintedLookup[startVal]) {
+        return [];
+      }
+      var contiguous = [];
+      for (var i = sIdx; i < allNumbers.length; i++) {
+        if (!unprintedLookup[allNumbers[i]]) break;
+        contiguous.push(allNumbers[i]);
+      }
+      return contiguous;
+    }
+
+    function updateEstimate(qty) {
+      var sheets = qty > 0 ? Math.ceil(qty / 9) : 0;
+      if (estimateEl) {
+        estimateEl.textContent = sheets + " Lembar";
+      }
+    }
+
+    function applyQuantity(rawQty, clampInput) {
+      var qty = parseInt(rawQty, 10);
+      if (isNaN(qty) || qty < 1) {
+        updateEstimate(0);
+        if (clampInput) {
+          qty = 1;
+          qtyInput.value = "1";
+        } else {
+          return;
+        }
+      }
+      var startVal = startInput.value.trim();
+      var list = getRangeListFromStart(startVal);
+      if (list.length === 0) {
+        updateEstimate(qty);
+        return;
+      }
+      var maxAvail = list.length;
+      qtyInput.max = String(maxAvail);
+      var effectiveQty = Math.min(qty, maxAvail);
+      endInput.value = list[effectiveQty - 1];
+      updateEstimate(effectiveQty);
+      if (clampInput && qty > maxAvail) {
+        qtyInput.value = String(effectiveQty);
+      }
+    }
+
+    function syncQtyFromRange() {
+      var startVal = startInput.value.trim();
+      var endVal = endInput.value.trim();
+      var list = getRangeListFromStart(startVal);
+      if (list.length === 0) return;
+      qtyInput.max = String(list.length);
+      var endIdx = list.indexOf(endVal);
+      if (endIdx !== -1) {
+        var count = endIdx + 1;
+        qtyInput.value = String(count);
+        updateEstimate(count);
+      }
+    }
+
+    qtyInput.addEventListener("input", function () {
+      applyQuantity(this.value, false);
+    });
+    qtyInput.addEventListener("change", function () {
+      applyQuantity(this.value, true);
+    });
+    startInput.addEventListener("input", syncQtyFromRange);
+    endInput.addEventListener("input", syncQtyFromRange);
+
+    var btnQuickAll = document.getElementById("btnEvQuickAll");
+    if (btnQuickAll) {
+      btnQuickAll.addEventListener("click", function () {
+        if (unprintedNumbers.length === 0) return;
+        startInput.value = unprintedNumbers[0];
+        var list = getRangeListFromStart(unprintedNumbers[0]);
+        if (list.length > 0) {
+          endInput.value = list[list.length - 1];
+          qtyInput.max = String(list.length);
+          qtyInput.value = String(list.length);
+          updateEstimate(list.length);
+        }
+      });
+    }
+
+    var btnQuickFull = document.getElementById("btnEvQuickFullBatch");
+    if (btnQuickFull) {
+      btnQuickFull.addEventListener("click", function () {
+        if (allNumbers.length === 0) return;
+        startInput.value = allNumbers[0];
+        endInput.value = allNumbers[allNumbers.length - 1];
+        qtyInput.max = String(allNumbers.length);
+        qtyInput.value = String(allNumbers.length);
+        updateEstimate(allNumbers.length);
+      });
+    }
+
+    [
+      { id: "btnEvQuick12", qty: 12 },
+      { id: "btnEvQuick9", qty: 9 },
+      { id: "btnEvQuick18", qty: 18 }
+    ].forEach(function (cfg) {
+      var btn = document.getElementById(cfg.id);
+      if (!btn) return;
+      btn.addEventListener("click", function () {
+        qtyInput.value = String(cfg.qty);
+        applyQuantity(cfg.qty, true);
+      });
+    });
+  }
+
   global.showAppLoadingScreen = showAppLoadingScreen;
   global.hideAppLoadingScreen = hideAppLoadingScreen;
   global.updateStudioPrinterStatus = updateStudioPrinterStatus;
   global.openPrinterStudioSettings = openPrinterStudioSettings;
+  global.initEvChargerRange = initEvChargerRange;
 
   window.addEventListener("load", function () {
     var el = document.getElementById("appGlobalLoadingScreen");
