@@ -593,6 +593,103 @@
     return count;
   }
 
+  function extractHdTextValue(el) {
+    if (!el) return "";
+    var dt = el.getAttribute("data-text");
+    if (dt !== null && dt !== undefined) return String(dt).trim();
+    return String(el.textContent || "").trim();
+  }
+
+  function buildZplPayloadForActiveSheets(papers, activeIndices, finalPageSize, isRotate180) {
+    if (!papers || !activeIndices || activeIndices.length === 0) return null;
+    var sizeMatch = String(finalPageSize || "").trim().match(/^([0-9.]+)\s*mm\s+([0-9.]+)\s*mm$/i);
+    if (!sizeMatch) return null;
+
+    var wMm = parseFloat(sizeMatch[1]);
+    var hMm = parseFloat(sizeMatch[2]);
+    if (Math.abs(wMm - 79.95) > 1.2 || Math.abs(hMm - 34.03) > 1.2) {
+      return null;
+    }
+
+    var pages = [];
+    for (var i = 0; i < activeIndices.length; i++) {
+      var sheetIdx = activeIndices[i];
+      var paperEl = papers[sheetIdx];
+      if (!paperEl) return null;
+      if (paperEl.querySelector(".sticker, .ev-sn-sticker, .np-qr, .mch-qr-box, img")) {
+        return null;
+      }
+
+      var pageEl = paperEl.querySelector(".page");
+      var tableEl = pageEl ? pageEl.querySelector("table") : null;
+      if (!tableEl) return null;
+
+      var rows = tableEl.querySelectorAll("tr");
+      if (rows.length === 0 || rows.length > 3) return null;
+
+      var cells = [];
+      for (var r = 0; r < rows.length; r++) {
+        var tds = rows[r].querySelectorAll("td");
+        if (tds.length > 3) return null;
+        for (var c = 0; c < 3; c++) {
+          var td = tds[c];
+          if (!td || !td.classList.contains("label")) {
+            cells.push({ empty: true });
+            continue;
+          }
+
+          var hasDirectSvg = false;
+          for (var ch = 0; ch < td.children.length; ch++) {
+            if (td.children[ch].tagName && td.children[ch].tagName.toLowerCase() === "svg") {
+              hasDirectSvg = true;
+              break;
+            }
+          }
+          var noBarcode = td.classList.contains("no-barcode") || !hasDirectSvg;
+          var isEv = !!td.querySelector(".ev-pcb-code-line");
+          var code = "";
+          var batch = "";
+          var custom = "";
+
+          if (isEv) {
+            code = extractHdTextValue(td.querySelector(".ev-pcb-code-text"));
+            batch = extractHdTextValue(td.querySelector(".ev-pcb-batch-text"));
+            custom = extractHdTextValue(td.querySelector(".ev-pcb-custom-text, .pcb-custom-text"));
+          } else {
+            code = extractHdTextValue(td.querySelector(".pcb-code-text"));
+            custom = extractHdTextValue(td.querySelector(".pcb-custom-text"));
+          }
+
+          if (!noBarcode && !code) {
+            return null;
+          }
+
+          cells.push({
+            empty: false,
+            noBarcode: noBarcode,
+            isEv: isEv,
+            barcode: noBarcode ? "" : code,
+            code: code,
+            batch: batch,
+            custom: custom
+          });
+        }
+      }
+      while (cells.length < 9) {
+        cells.push({ empty: true });
+      }
+      pages.push(cells);
+    }
+
+    return {
+      template: "pcb_3x3",
+      rotate180: !!isRotate180,
+      widthMm: wMm,
+      heightMm: hMm,
+      pages: pages
+    };
+  }
+
   var AppPrinter = {
     open: function (config) {
       this.stopActiveJobWatchdog();
@@ -1058,14 +1155,14 @@
       var plannedTotalPages = activeSheetIndices.length * copies;
       if (btnLabel) {
         btnLabel.textContent = plannedTotalPages > 10
-          ? ("Mencetak " + plannedTotalPages + " hal (Anti-Skip)...")
+          ? ("Mengirim " + plannedTotalPages + " hal ke Printer...")
           : "Mengirim ke Printer...";
       }
       if (plannedTotalPages > 10) {
         var statusStreaming = document.getElementById("appPrintPrinterStatusDesc");
         if (statusStreaming) {
           statusStreaming.className = "app-print-status-hint";
-          statusStreaming.textContent = "🛡️ Mengalirkan " + plannedTotalPages + " halaman secara bertahap agar buffer printer stabil & tidak ada label terlewat...";
+          statusStreaming.textContent = "🛡️ Mengirim " + plannedTotalPages + " halaman secara kontinu ke printer agar cetakan cepat dan stabil...";
         }
       }
 
@@ -1108,6 +1205,12 @@
         }
       }
       htmlParts.push(sheetHtmlList.join(""));
+
+      var zplPayload = buildZplPayloadForActiveSheets(papers, activeSheetIndices, finalPageSize, rotate180);
+      if (zplPayload) {
+        var safeZplJson = JSON.stringify(zplPayload).replace(/<\//g, "<\\/");
+        htmlParts.push('<script type="application/json" id="appZplPayload">' + safeZplJson + '<\/script>');
+      }
 
       htmlParts.push("</body></html>");
       var fullPrintHtml = htmlParts.join("\n");

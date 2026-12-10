@@ -8,6 +8,8 @@ $tested = false;
 $connected = false;
 $connectedHost = '';
 $connectedViaFallback = false;
+$tableCount = null;
+$hasUsersTable = false;
 
 $config = getDbConfig();
 
@@ -16,21 +18,30 @@ if (isset($_GET['error']) && !empty($_GET['error'])) {
     $messageType = 'danger';
 }
 
+function inspectConnectedSummary($conn, &$tableCount, &$hasUsersTable) {
+    $tables = dbListAppTables($conn);
+    $tableCount = count($tables);
+    $hasUsersTable = in_array('users', $tables, true);
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
 
+    $driver = normalizeDbDriver($_POST['driver'] ?? 'mysql', $_POST['port'] ?? null);
+    $defaultPort = ($driver === 'pgsql') ? 5432 : 3307;
     $host = trim($_POST['host'] ?? '127.0.0.1');
     $fallbackHost = trim($_POST['fallback_host'] ?? '');
-    $port = (int)($_POST['port'] ?? 3307);
+    $port = (int)($_POST['port'] ?? $defaultPort);
     if ($port <= 0 || $port > 65535) {
-        $port = 3307;
+        $port = $defaultPort;
     }
     $user = trim($_POST['username'] ?? 'root');
     $pass = $_POST['password'] ?? '';
-    $db   = trim($_POST['database'] ?? 'test');
+    $db   = trim($_POST['database'] ?? ($driver === 'pgsql' ? 'pcb_barcode' : 'test'));
     $timeout = !empty($config['timeout']) ? (int)$config['timeout'] : 3;
 
     $newConfig = [
+        'driver' => $driver,
         'host' => $host,
         'fallback_host' => $fallbackHost,
         'port' => $port,
@@ -39,6 +50,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'database' => $db,
         'timeout' => $timeout
     ];
+
+    $driverLabel = ($driver === 'pgsql') ? 'PostgreSQL' : 'MySQL';
 
     if ($action === 'test' || $action === 'save') {
         $activeHost = null;
@@ -49,6 +62,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $tested = true;
         $config = $newConfig;
         if ($testConn !== false) {
+            inspectConnectedSummary($testConn, $tableCount, $hasUsersTable);
             $testConn->close();
             $connected = true;
             $connectedHost = (string)$activeHost;
@@ -58,65 +72,71 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 saveDbConfig($newConfig);
                 cacheResolvedDbHost($newConfig, $activeHost);
                 if ($usedFallback) {
-                    $message = "Konfigurasi disimpan! Server utama (" . htmlspecialchars($host, ENT_QUOTES, 'UTF-8') . ":{$port}) belum merespons, saat ini terhubung melalui IP cadangan (" . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port}).";
+                    $message = "Konfigurasi {$driverLabel} disimpan! Server utama (" . htmlspecialchars($host, ENT_QUOTES, 'UTF-8') . ":{$port}) belum merespons, saat ini terhubung melalui IP cadangan (" . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port}).";
                 } else {
-                    $message = "Konfigurasi database berhasil disimpan dan terhubung ke " . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port}!";
+                    $message = "Konfigurasi {$driverLabel} berhasil disimpan dan terhubung ke " . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port}!";
+                }
+                if (!$hasUsersTable) {
+                    $message .= " Catatan: Database '" . htmlspecialchars($db, ENT_QUOTES, 'UTF-8') . "' belum memiliki tabel aplikasi (klik 'Import test.sql' atau 'Buat Tabel Kosong').";
                 }
                 $messageType = 'success';
             } else {
                 if ($usedFallback) {
-                    $message = "Server utama (" . htmlspecialchars($host, ENT_QUOTES, 'UTF-8') . ":{$port}) tidak merespons, namun berhasil terhubung ke IP cadangan (" . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port})!";
+                    $message = "Server utama ({$driverLabel} " . htmlspecialchars($host, ENT_QUOTES, 'UTF-8') . ":{$port}) tidak merespons, namun berhasil terhubung ke IP cadangan (" . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port})!";
                 } else {
-                    $message = "Koneksi berhasil ke " . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port}! Database '" . htmlspecialchars($db, ENT_QUOTES, 'UTF-8') . "' ditemukan.";
+                    $message = "Koneksi {$driverLabel} berhasil ke " . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port}! Database '" . htmlspecialchars($db, ENT_QUOTES, 'UTF-8') . "' ditemukan ({$tableCount} tabel).";
                 }
                 $messageType = 'success';
             }
         } else {
             $err = $errMsg ?: "Koneksi gagal atau database '$db' belum ada.";
-            $message = "Gagal terhubung: " . htmlspecialchars($err, ENT_QUOTES, 'UTF-8');
+            $message = "Gagal terhubung ({$driverLabel}): " . htmlspecialchars($err, ENT_QUOTES, 'UTF-8');
+            $messageType = 'danger';
+        }
+    } elseif ($action === 'init_schema') {
+        $activeHost = null;
+        $errMsg = '';
+        $usedFallback = false;
+        $testConn = connectDbWithConfig($newConfig, false, 5, $activeHost, $errMsg, $usedFallback);
+        $config = $newConfig;
+
+        if ($testConn !== false) {
+            ensureAppDbSchema($testConn, true);
+            inspectConnectedSummary($testConn, $tableCount, $hasUsersTable);
+            $testConn->close();
+
+            $connected = true;
+            $connectedHost = (string)$activeHost;
+            $connectedViaFallback = $usedFallback;
+            $message = "Struktur 14 tabel aplikasi berhasil dibuat/diperbarui di {$driverLabel} (" . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port}, total {$tableCount} tabel)!";
+            $messageType = 'success';
+        } else {
+            $message = "Gagal terhubung sebelum inisialisasi tabel: " . htmlspecialchars($errMsg, ENT_QUOTES, 'UTF-8');
             $messageType = 'danger';
         }
     } elseif ($action === 'import') {
         $activeHost = null;
         $errMsg = '';
         $usedFallback = false;
-        $testConn = connectDbWithConfig($newConfig, false, 3, $activeHost, $errMsg, $usedFallback);
+        $testConn = connectDbWithConfig($newConfig, false, 5, $activeHost, $errMsg, $usedFallback);
         $config = $newConfig;
 
         if ($testConn !== false) {
             $sqlFile = __DIR__ . '/test.sql';
-            if (file_exists($sqlFile)) {
-                $sqlContent = file_get_contents($sqlFile);
-                $importOk = $testConn->multi_query($sqlContent);
-                $importErr = $importOk ? '' : $testConn->error;
-                if ($importOk) {
-                    do {
-                        if ($res = $testConn->store_result()) {
-                            $res->free();
-                        }
-                        if ($testConn->errno) {
-                            $importOk = false;
-                            $importErr = $testConn->error;
-                            break;
-                        }
-                    } while ($testConn->more_results() && $testConn->next_result());
-                }
-                $testConn->close();
+            $importErr = '';
+            $importOk = importTestSqlToDatabase($testConn, $sqlFile, $importErr);
+            inspectConnectedSummary($testConn, $tableCount, $hasUsersTable);
+            $testConn->close();
 
-                $connected = true;
-                $connectedHost = (string)$activeHost;
-                $connectedViaFallback = $usedFallback;
+            $connected = true;
+            $connectedHost = (string)$activeHost;
+            $connectedViaFallback = $usedFallback;
 
-                if ($importOk) {
-                    $message = "Database berhasil diimport dari test.sql ke " . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port}!";
-                    $messageType = 'success';
-                } else {
-                    $message = "Import test.sql selesai dengan error: " . htmlspecialchars($importErr, ENT_QUOTES, 'UTF-8');
-                    $messageType = 'danger';
-                }
+            if ($importOk) {
+                $message = "Database {$driverLabel} berhasil diimport dari test.sql ke " . htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') . ":{$port} ({$tableCount} tabel)!";
+                $messageType = 'success';
             } else {
-                $testConn->close();
-                $message = "File test.sql tidak ditemukan.";
+                $message = "Import test.sql selesai dengan error: " . htmlspecialchars($importErr, ENT_QUOTES, 'UTF-8');
                 $messageType = 'danger';
             }
         } else {
@@ -131,12 +151,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $usedFallback = false;
     $initConn = connectDbWithConfig($config, true, 2, $activeHost, $errMsg, $usedFallback);
     if ($initConn !== false) {
+        inspectConnectedSummary($initConn, $tableCount, $hasUsersTable);
         $initConn->close();
         $connected = true;
         $connectedHost = (string)$activeHost;
         $connectedViaFallback = $usedFallback;
     }
 }
+
+$activeDriver = normalizeDbDriver($config['driver'] ?? 'mysql', $config['port'] ?? null);
+$activeDriverLabel = ($activeDriver === 'pgsql') ? 'PostgreSQL' : 'MySQL';
 ?>
 <!DOCTYPE html>
 <html lang="en" translate="no" class="notranslate">
@@ -175,7 +199,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     .container {
       background: var(--card);
       width: 100%;
-      max-width: 620px;
+      max-width: 680px;
       border-radius: 14px;
       padding: 30px;
       box-shadow: 0 10px 30px rgba(0,0,0,0.3);
@@ -207,7 +231,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       border-radius: 8px;
       margin-bottom: 20px;
       font-size: 13.5px;
-      line-height: 1.4;
+      line-height: 1.45;
     }
     .alert-danger {
       background: var(--danger-bg);
@@ -225,7 +249,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       gap: 8px;
       margin-bottom: 20px;
     }
-    @media (max-width: 520px) {
+    @media (max-width: 560px) {
       .presets {
         grid-template-columns: 1fr;
       }
@@ -252,6 +276,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       color: #0b2547;
       font-weight: 600;
     }
+    .preset-btn.pg-preset {
+      border-color: #b7d7c8;
+      background: #eff8f3;
+      color: #155738;
+    }
+    .preset-btn.pg-preset:hover {
+      background: #dff2e8;
+      border-color: #1f7a4d;
+    }
+    .preset-btn.pg-preset.active {
+      background: #d2edde;
+      border-color: #1f7a4d;
+      color: #0f442b;
+    }
     .form-group {
       margin-bottom: 15px;
     }
@@ -269,16 +307,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       color: var(--text);
       margin-bottom: 6px;
     }
-    input {
+    input, select {
       width: 100%;
       padding: 10px 12px;
       border: 1px solid var(--line);
       border-radius: 6px;
       font-size: 14px;
       outline: none;
+      background: #fff;
+      color: var(--text);
       transition: border 0.2s;
     }
-    input:focus {
+    input:focus, select:focus {
       border-color: var(--accent-hover);
       box-shadow: 0 0 0 3px rgba(26, 75, 132, 0.15);
     }
@@ -294,9 +334,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       flex-wrap: wrap;
     }
     .btn {
-      padding: 10px 18px;
+      padding: 10px 16px;
       border-radius: 6px;
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 600;
       cursor: pointer;
       border: none;
@@ -306,6 +346,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       background: var(--accent);
       color: #fff;
       flex: 1;
+      min-width: 160px;
     }
     .btn-primary:hover {
       background: var(--accent-hover);
@@ -357,7 +398,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <div class="header">
       <img src="IMG/hexlogo.png" alt="Logo">
       <div>
-        <h1>Pengaturan Database</h1>
+        <h1>Pengaturan Database (Hybrid MySQL / PostgreSQL)</h1>
         <p>PCB Barcode Print Desktop</p>
       </div>
     </div>
@@ -371,20 +412,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <div>
       <div style="font-size: 12px; font-weight: 600; margin-bottom: 8px; color: var(--muted);">PRESET CEPAT:</div>
       <div class="presets">
-        <button type="button" class="preset-btn" data-host="192.168.88.254" data-port="3307" onclick="applyPreset('192.168.88.254', '192.168.2.254', 3307, 'root', '', 'test')">🏢 Server Kantor (192.168.88.254:3307)</button>
-        <button type="button" class="preset-btn" data-host="192.168.2.254" data-port="3307" onclick="applyPreset('192.168.2.254', '192.168.88.254', 3307, 'root', '', 'test')">🏠 Server Kantor Lokal (192.168.2.254:3307)</button>
-        <button type="button" class="preset-btn" data-host="127.0.0.1" data-port="3306" onclick="applyPreset('127.0.0.1', '', 3306, 'root', '', 'test')">💻 Localhost (127.0.0.1:3306)</button>
-        <button type="button" class="preset-btn" data-host="127.0.0.1" data-port="3307" onclick="applyPreset('127.0.0.1', '', 3307, 'root', '', 'test')">⚡ Localhost Port 3307</button>
+        <button type="button" class="preset-btn pg-preset" data-driver="pgsql" data-host="192.168.89.16" data-port="5432" onclick="applyPreset('pgsql', '192.168.89.16', '', 5432, 'root', '', 'pcb_barcode')">🐘 PostgreSQL HMS (192.168.89.16:5432)</button>
+        <button type="button" class="preset-btn pg-preset" data-driver="pgsql" data-host="127.0.0.1" data-port="5432" onclick="applyPreset('pgsql', '127.0.0.1', '', 5432, 'postgres', '', 'pcb_barcode')">🐘 PostgreSQL Localhost (127.0.0.1:5432)</button>
+        <button type="button" class="preset-btn" data-driver="mysql" data-host="192.168.88.254" data-port="3307" onclick="applyPreset('mysql', '192.168.88.254', '192.168.2.254', 3307, 'root', '', 'test')">🏢 MySQL Kantor (192.168.88.254:3307)</button>
+        <button type="button" class="preset-btn" data-driver="mysql" data-host="192.168.2.254" data-port="3307" onclick="applyPreset('mysql', '192.168.2.254', '192.168.88.254', 3307, 'root', '', 'test')">🏠 MySQL Kantor Lokal (192.168.2.254:3307)</button>
+        <button type="button" class="preset-btn" data-driver="mysql" data-host="127.0.0.1" data-port="3306" onclick="applyPreset('mysql', '127.0.0.1', '', 3306, 'root', '', 'test')">💻 MySQL Localhost (127.0.0.1:3306)</button>
+        <button type="button" class="preset-btn" data-driver="mysql" data-host="127.0.0.1" data-port="3307" onclick="applyPreset('mysql', '127.0.0.1', '', 3307, 'root', '', 'test')">⚡ MySQL Localhost Port 3307</button>
       </div>
     </div>
 
     <form method="POST" id="dbForm">
       <div class="form-row">
-        <div class="form-group" style="flex: 2;">
+        <div class="form-group" style="flex: 1;">
+          <label for="driver">Jenis Database (Driver)</label>
+          <select id="driver" name="driver" required>
+            <option value="mysql" <?= $activeDriver === 'mysql' ? 'selected' : '' ?>>MySQL / MariaDB</option>
+            <option value="pgsql" <?= $activeDriver === 'pgsql' ? 'selected' : '' ?>>PostgreSQL</option>
+          </select>
+        </div>
+        <div class="form-group" style="flex: 1.5;">
           <label for="host">Host / IP Server Utama</label>
           <input type="text" id="host" name="host" value="<?= htmlspecialchars($config['host'], ENT_QUOTES, 'UTF-8') ?>" required>
         </div>
-        <div class="form-group" style="flex: 1;">
+        <div class="form-group" style="flex: 0.7;">
           <label for="port">Port</label>
           <input type="number" id="port" name="port" min="1" max="65535" value="<?= (int)$config['port'] ?>" required>
         </div>
@@ -398,7 +448,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
       <div class="form-row">
         <div class="form-group">
-          <label for="username">Username MySQL</label>
+          <label for="username" id="usernameLabel">Username <?= htmlspecialchars($activeDriverLabel, ENT_QUOTES, 'UTF-8') ?></label>
           <input type="text" id="username" name="username" value="<?= htmlspecialchars($config['username'], ENT_QUOTES, 'UTF-8') ?>" required>
         </div>
         <div class="form-group">
@@ -415,7 +465,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       <div class="actions">
         <button type="submit" name="action" value="test" class="btn btn-secondary">🔍 Test Koneksi</button>
         <button type="submit" name="action" value="save" class="btn btn-primary">💾 Simpan Konfigurasi</button>
-        <button type="submit" name="action" value="import" class="btn btn-secondary" title="Import struktur & data awal dari test.sql" onclick="return confirm('Import struktur dan data dari test.sql ke database ini?');">📥 Import test.sql</button>
+        <button type="submit" name="action" value="init_schema" class="btn btn-secondary" title="Buat 14 struktur tabel kosong tanpa data contoh" onclick="return confirm('Buat/perbarui struktur tabel aplikasi di database ini?');">🛠️ Buat Tabel Kosong</button>
+        <button type="submit" name="action" value="import" class="btn btn-secondary" title="Import struktur & data awal dari test.sql (kompatibel MySQL & PostgreSQL)" onclick="return confirm('Import struktur dan data dari test.sql ke database ini?');">📥 Import test.sql</button>
         <?php if ($connected): ?>
           <a href="Login1.php" class="btn btn-success">➡️ Buka Aplikasi</a>
         <?php endif; ?>
@@ -427,9 +478,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         Status:
         <?php if ($connected): ?>
           <b style="color:var(--success)">
-            ● Terhubung
+            ● Terhubung (<?= htmlspecialchars($activeDriverLabel, ENT_QUOTES, 'UTF-8') ?>)
             <?php if ($connectedHost !== ''): ?>
               (<?= $connectedViaFallback ? 'Cadangan: ' : '' ?><?= htmlspecialchars($connectedHost, ENT_QUOTES, 'UTF-8') ?>:<?= (int)$config['port'] ?>)
+            <?php endif; ?>
+            <?php if ($tableCount !== null): ?>
+              — <?= (int)$tableCount ?> tabel
             <?php endif; ?>
           </b>
         <?php else: ?>
@@ -441,17 +495,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   </div>
 
   <script>
+    function updateDriverUI() {
+      var driver = document.getElementById('driver').value;
+      var label = document.getElementById('usernameLabel');
+      if (label) {
+        label.textContent = 'Username ' + (driver === 'pgsql' ? 'PostgreSQL' : 'MySQL');
+      }
+    }
+
     function updateActivePreset() {
+      var driver = document.getElementById('driver').value;
       var host = document.getElementById('host').value.trim();
       var port = document.getElementById('port').value.trim();
       var buttons = document.querySelectorAll('.preset-btn');
       buttons.forEach(function (btn) {
-        var match = btn.getAttribute('data-host') === host && btn.getAttribute('data-port') === port;
+        var match = btn.getAttribute('data-driver') === driver
+          && btn.getAttribute('data-host') === host
+          && btn.getAttribute('data-port') === port;
         btn.classList.toggle('active', match);
       });
+      updateDriverUI();
     }
 
-    function applyPreset(host, fallbackHost, port, user, pass, db) {
+    function applyPreset(driver, host, fallbackHost, port, user, pass, db) {
+      document.getElementById('driver').value = driver;
       document.getElementById('host').value = host;
       document.getElementById('fallback_host').value = fallbackHost;
       document.getElementById('port').value = port;
@@ -461,6 +528,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       updateActivePreset();
     }
 
+    document.getElementById('driver').addEventListener('change', function () {
+      var driver = this.value;
+      var portInput = document.getElementById('port');
+      var dbInput = document.getElementById('database');
+      if (driver === 'pgsql' && (portInput.value === '3306' || portInput.value === '3307')) {
+        portInput.value = '5432';
+        if (dbInput.value === 'test') dbInput.value = 'pcb_barcode';
+      } else if (driver === 'mysql' && portInput.value === '5432') {
+        portInput.value = '3307';
+        if (dbInput.value === 'pcb_barcode') dbInput.value = 'test';
+      }
+      updateActivePreset();
+    });
     document.getElementById('host').addEventListener('input', updateActivePreset);
     document.getElementById('port').addEventListener('input', updateActivePreset);
     updateActivePreset();

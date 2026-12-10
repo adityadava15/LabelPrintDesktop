@@ -76,154 +76,8 @@ if (isset($_GET['action']) && $_GET['action'] === 'download_wo_txt') {
     }
 }
 
-// ====== TABLE KHUSUS NAMEPLATE ======
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS ev_charger_batch (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        nama_batch VARCHAR(255) NOT NULL,
-        wo VARCHAR(100) NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS ev_charger_nomor_barcode (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        nomor VARCHAR(100) NOT NULL,
-        wo VARCHAR(100) NOT NULL,
-        batch_id INT DEFAULT NULL,
-        is_printed TINYINT(1) NOT NULL DEFAULT 0,
-        printed_at TIMESTAMP NULL DEFAULT NULL,
-        printed_by VARCHAR(100) DEFAULT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_wo (wo),
-        INDEX idx_batch_id (batch_id),
-        INDEX idx_batch_printed (batch_id, is_printed),
-        UNIQUE KEY uniq_batch_nomor (batch_id, nomor)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS nameplate_batch (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        nama_batch VARCHAR(255) NOT NULL,
-        wo VARCHAR(100) NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS nameplate_nomor_barcode (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        nomor VARCHAR(100) NOT NULL,
-        wo VARCHAR(100) NOT NULL,
-        batch_id INT DEFAULT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_wo (wo),
-        INDEX idx_batch_id (batch_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS nameplate_log_print (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        start_number VARCHAR(100) NOT NULL,
-        end_number VARCHAR(100) NOT NULL,
-        batch_id INT NOT NULL,
-        nama_batch VARCHAR(255) NOT NULL,
-        wo VARCHAR(100) NOT NULL,
-        printed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        username VARCHAR(100) DEFAULT NULL,
-        UNIQUE KEY uniq_batch_id (batch_id),
-        INDEX idx_wo (wo)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS ev_charger_log_print (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        start_number VARCHAR(100) NOT NULL,
-        end_number VARCHAR(100) NOT NULL,
-        batch_id INT NOT NULL,
-        nama_batch VARCHAR(255) NOT NULL,
-        wo VARCHAR(100) NOT NULL,
-        manual_wo VARCHAR(100) DEFAULT NULL,
-        printed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        username VARCHAR(100) DEFAULT NULL,
-        INDEX idx_batch_id (batch_id),
-        INDEX idx_wo (wo)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS ev_charger_sn_log_print (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        total_printed INT NOT NULL,
-        start_sn VARCHAR(100) DEFAULT NULL,
-        end_sn VARCHAR(100) DEFAULT NULL,
-        prod_date VARCHAR(100) DEFAULT NULL,
-        printed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        username VARCHAR(100) DEFAULT NULL,
-        INDEX idx_printed_at (printed_at)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS machine_id_log_print (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        total_printed INT NOT NULL,
-        start_id VARCHAR(100) DEFAULT NULL,
-        end_id VARCHAR(100) DEFAULT NULL,
-        machine_type VARCHAR(150) DEFAULT NULL,
-        machine_brand VARCHAR(150) DEFAULT NULL,
-        prod_date VARCHAR(100) DEFAULT NULL,
-        printed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        username VARCHAR(100) DEFAULT NULL,
-        INDEX idx_printed_at (printed_at)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS ev_charger_type_option (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        option_name VARCHAR(190) NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE KEY uniq_option_name (option_name)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-$koneksi->query(
-    "CREATE TABLE IF NOT EXISTS type_meter_option (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        option_name VARCHAR(100) NOT NULL UNIQUE,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-);
-
-// ====== UPGRADE SCHEMA ======
-$userColExists = $koneksi->query("SHOW COLUMNS FROM `users` LIKE 'plain_password'");
-if ($userColExists && $userColExists->num_rows === 0) {
-    $koneksi->query("ALTER TABLE `users` ADD COLUMN plain_password VARCHAR(255) DEFAULT NULL");
-}
-$checkCols = ['log_print', 'nameplate_log_print', 'ev_charger_log_print'];
-foreach ($checkCols as $tbl) {
-    $tblExists = $koneksi->query("SHOW TABLES LIKE '$tbl'");
-    if ($tblExists && $tblExists->num_rows > 0) {
-        $colExists = $koneksi->query("SHOW COLUMNS FROM `$tbl` LIKE 'username'");
-        if ($colExists && $colExists->num_rows === 0) {
-            $koneksi->query("ALTER TABLE `$tbl` ADD COLUMN username VARCHAR(100) DEFAULT NULL");
-        }
-    }
-}
-
-// Upgrade schema for EV Charger Custom Range Print
-$evPrintColExists = $koneksi->query("SHOW COLUMNS FROM `ev_charger_nomor_barcode` LIKE 'is_printed'");
-if ($evPrintColExists && $evPrintColExists->num_rows === 0) {
-    $koneksi->query("ALTER TABLE `ev_charger_nomor_barcode` ADD COLUMN is_printed TINYINT(1) NOT NULL DEFAULT 0");
-    $koneksi->query("ALTER TABLE `ev_charger_nomor_barcode` ADD COLUMN printed_at TIMESTAMP NULL DEFAULT NULL");
-    $koneksi->query("ALTER TABLE `ev_charger_nomor_barcode` ADD COLUMN printed_by VARCHAR(100) DEFAULT NULL");
-    $koneksi->query("ALTER TABLE `ev_charger_nomor_barcode` ADD INDEX idx_batch_printed (batch_id, is_printed)");
-}
-$evUniqIdxRes = $koneksi->query("SHOW INDEX FROM `ev_charger_log_print` WHERE Key_name = 'uniq_batch_id' AND Non_unique = 0");
-if ($evUniqIdxRes && $evUniqIdxRes->num_rows > 0) {
-    $koneksi->query("ALTER TABLE `ev_charger_log_print` DROP INDEX `uniq_batch_id`");
-    $koneksi->query("ALTER TABLE `ev_charger_log_print` ADD INDEX idx_batch_id (batch_id)");
-}
-$evManualWoColExists = $koneksi->query("SHOW COLUMNS FROM `ev_charger_log_print` LIKE 'manual_wo'");
-if ($evManualWoColExists && $evManualWoColExists->num_rows === 0) {
-    $koneksi->query("ALTER TABLE `ev_charger_log_print` ADD COLUMN manual_wo VARCHAR(100) DEFAULT NULL AFTER wo");
-}
+// ====== INISIALISASI & UPGRADE SCHEMA HYBRID (MySQL / PostgreSQL) ======
+ensureAppDbSchema($koneksi);
 
 function loadEvChargerTypeOptions($koneksi, $filePath)
 {
@@ -591,7 +445,7 @@ $settingMsg = $_SESSION['setting_msg'] ?? null;
 unset($_SESSION['setting_msg']);
 
 // Ambil daftar WO unik dari batch aktif
-$woList = mysqli_query($koneksi, "SELECT DISTINCT wo FROM {$pcbBatchTable} ORDER BY wo ASC");
+$woList = $koneksi->query("SELECT DISTINCT wo FROM {$pcbBatchTable} ORDER BY wo ASC");
 $selectedWO = isset($_REQUEST['wo']) ? (string) $_REQUEST['wo'] : '';
 $selectedWONameplate = isset($_REQUEST['wo_np']) ? trim((string) $_REQUEST['wo_np']) : '';
 $selectedBatchIdNameplate = isset($_REQUEST['batch_id_np']) && $_REQUEST['batch_id_np'] !== '' ? (int) $_REQUEST['batch_id_np'] : null;
@@ -946,8 +800,7 @@ if (isset($_POST['upload_range'])) {
                         $msgUpload = "Gagal upload: <strong>" . htmlspecialchars($nama_batch) . "</strong> sudah memiliki <strong>" . number_format($cntRow['cnt']) . " nomor barcode</strong> di database! Silakan pilih nomor Batch berikutnya (misal Batch " . ($batchNum + 1) . ") atau bersihkan data batch sebelumnya di Langkah 2. <a href=\"" . htmlspecialchars($jumpUrl) . "\" class=\"btn-download-link\" style=\"display: inline-block; margin-left: 10px; padding: 4px 14px; background: #10b981; color: #fff; border-radius: 999px; text-decoration: none; font-size: 12px; font-weight: bold;\">&#128424; Buka Batch Ini</a>";
                     }
                 } else {
-                    $koneksi->query("INSERT INTO {$pcbBatchTable} (nama_batch, wo) VALUES ('$nama_batch', '$safeWo')");
-                    $targetBatchId = (int) $koneksi->insert_id;
+                    $targetBatchId = $koneksi->insertAndGetId("INSERT INTO {$pcbBatchTable} (nama_batch, wo) VALUES ('$nama_batch', '$safeWo')");
                 }
             }
 
@@ -1013,8 +866,7 @@ if (isset($_POST['upload_range'])) {
                 $msgUpload = "Gagal upload: <strong>" . htmlspecialchars($nama_batch) . "</strong> sudah memiliki <strong>" . number_format($cntRow['cnt']) . " nomor barcode</strong> di database! Pilih nomor Batch berikutnya atau bersihkan data batch di Langkah 2. <a href=\"" . htmlspecialchars($jumpUrl) . "\" class=\"btn-download-link\" style=\"display: inline-block; margin-left: 10px; padding: 4px 14px; background: #10b981; color: #fff; border-radius: 999px; text-decoration: none; font-size: 12px; font-weight: bold;\">&#128424; Buka Batch Ini</a>";
             }
         } else {
-            $koneksi->query("INSERT INTO {$pcbBatchTable} (nama_batch, wo) VALUES ('$nama_batch', '$wo')");
-            $targetBatchId = (int) $koneksi->insert_id;
+            $targetBatchId = $koneksi->insertAndGetId("INSERT INTO {$pcbBatchTable} (nama_batch, wo) VALUES ('$nama_batch', '$wo')");
         }
     }
     if (empty($msgUpload)) {
@@ -1086,8 +938,7 @@ if (isset($_POST['split']) && !empty($_POST['wo_selected'])) {
     $batchNum = 1;
     for ($i = 0; $i < count($ids); $i += $batchSize) {
         $nama_batch = "Batch $batchNum - $wo";
-        $koneksi->query("INSERT INTO {$pcbBatchTable} (nama_batch, wo) VALUES ('$nama_batch', '$wo')");
-        $batch_id = $koneksi->insert_id;
+        $batch_id = $koneksi->insertAndGetId("INSERT INTO {$pcbBatchTable} (nama_batch, wo) VALUES ('$nama_batch', '$wo')");
         if ($batch_id > 0) {
             $chunk = array_slice($ids, $i, $batchSize);
             if (!empty($chunk)) {
@@ -1224,8 +1075,7 @@ if (isset($_POST['split_nameplate']) && !empty($_POST['wo_selected_np'])) {
 
         for ($i = 0; $i < count($idsNp); $i += $batchSizeNp) {
             $namaBatchNp = "Batch $batchNumNp - $woNp";
-            $koneksi->query("INSERT INTO nameplate_batch (nama_batch, wo) VALUES ('$namaBatchNp', '$woNp')");
-            $batchIdNp = $koneksi->insert_id;
+            $batchIdNp = $koneksi->insertAndGetId("INSERT INTO nameplate_batch (nama_batch, wo) VALUES ('$namaBatchNp', '$woNp')");
             if ($batchIdNp > 0) {
                 $chunkNp = array_slice($idsNp, $i, $batchSizeNp);
                 if (!empty($chunkNp)) {
@@ -1560,7 +1410,7 @@ w.document.write('<script>');
             foreach ($chunk as $i => $num) {
                 $id = "code{$pageIndex}_{$i}";
                 $safeJsNum = json_encode((string) $num, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                echo "w.document.write(" . json_encode("try{JsBarcode(\"#{$id}\",{$safeJsNum},{format:\"CODE128\",displayValue:false,fontSize:11,height:53.5,width:3});}catch(e){}", JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . ");\n";
+                echo "w.document.write(" . json_encode("try{JsBarcode(\"#{$id}\",{$safeJsNum},{format:\"CODE128\",displayValue:false,fontSize:11,height:53.5,width:3,margin:0});}catch(e){}", JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . ");\n";
             }
         }
 ?>
@@ -4188,9 +4038,9 @@ if ($recordType === 'nameplate') {
                   <option value=""><?= empty($selectedWO) ? 'Select Batch' : '-- Select Batch --' ?></option>
                   <?php
                   if (!empty($selectedWO)) {
-                      $batchQuery = "SELECT * FROM {$pcbBatchTable} WHERE wo='" . mysqli_real_escape_string($koneksi, $selectedWO) . "' ORDER BY id ASC";
-                      $batchList = mysqli_query($koneksi, $batchQuery);
-                      while ($batch = mysqli_fetch_assoc($batchList)) {
+                      $batchQuery = "SELECT * FROM {$pcbBatchTable} WHERE wo='" . $koneksi->real_escape_string($selectedWO) . "' ORDER BY id ASC";
+                      $batchList = $koneksi->query($batchQuery);
+                      while ($batchList && $batch = $batchList->fetch_assoc()) {
                           $id = (int) $batch['id'];
                           $sel = ($selectedBatchId == $id) ? 'selected' : '';
                           $label = htmlspecialchars($batch['nama_batch']);
@@ -4239,57 +4089,12 @@ if ($recordType === 'nameplate') {
               <div class="studio-preview-header">
                 <div class="studio-preview-title">PREVIEW BARCODE</div>
                 <div class="studio-preview-total" id="studioPreviewTotalText">
-                  Total: <?= $totalDisplayLabels > 0 ? $totalDisplayLabels : 999 ?> Labels (Ready)
+                  Total: <?= $totalDisplayLabels ?> Labels (<?= $totalDisplayLabels > 0 ? 'Ready' : 'Pilih Batch' ?>)
                 </div>
               </div>
 
-              <!-- Scrollable Canvas -->
-              <div class="studio-preview-canvas" id="studioPreviewCanvas">
-                <?php if ($totalDisplayLabels > 0): ?>
-                  <div class="studio-barcode-grid" id="studioBarcodeGrid">
-                    <?php foreach ($displayList as $idx => $num): ?>
-                      <div class="studio-label-card">
-                        <div class="studio-label-top-text">PCB BARCODE</div>
-                        <div class="studio-label-svg-wrap">
-                          <svg id="studio_bc_<?= $idx ?>"></svg>
-                        </div>
-                        <div class="studio-label-num studio-label-meter-type"><?= htmlspecialchars($displayWo ?: '123309451001') ?></div>
-                        <div class="studio-label-code"><?= htmlspecialchars($num) ?></div>
-                      </div>
-                    <?php endforeach; ?>
-                  </div>
-                <?php else: ?>
-                  <!-- Default Reference Preview (Matches UI Screenshots 1 & 2 before batch is loaded) -->
-                  <div class="studio-barcode-grid" id="studioBarcodeGrid">
-                    <?php
-                    $sampleCards = [
-                        ['wo' => '123309451001', 'sn' => 'HXE0001'],
-                        ['wo' => '123307880047', 'sn' => 'HXE0002'],
-                        ['wo' => '123007883059', 'sn' => 'HXE0003'],
-                        ['wo' => '123307883080', 'sn' => 'HXE0004'],
-                        ['wo' => '123309451001', 'sn' => 'HXE0004'],
-                        ['wo' => '123307882052', 'sn' => 'HXE0005'],
-                        ['wo' => '123307883053', 'sn' => 'HXE0006'],
-                        ['wo' => '123307883084', 'sn' => 'HXE0007'],
-                        ['wo' => '123309451003', 'sn' => 'HXE0006'],
-                        ['wo' => '123307883008', 'sn' => 'HXE0007'],
-                        ['wo' => '123307883079', 'sn' => 'HXE0008'],
-                        ['wo' => '123303883000', 'sn' => 'HXE0009'],
-                    ];
-                    foreach ($sampleCards as $idx => $sCard):
-                    ?>
-                      <div class="studio-label-card">
-                        <div class="studio-label-top-text">PCB BARCODE</div>
-                        <div class="studio-label-svg-wrap">
-                          <svg id="studio_sample_bc_<?= $idx ?>"></svg>
-                        </div>
-                        <div class="studio-label-num studio-label-meter-type"><?= $sCard['wo'] ?></div>
-                        <div class="studio-label-code"><?= $sCard['sn'] ?></div>
-                      </div>
-                    <?php endforeach; ?>
-                  </div>
-                <?php endif; ?>
-              </div>
+              <!-- Scrollable Canvas (3x3 Sticker Sheet Preview: 9 Awal & 9 Akhir) -->
+              <div class="studio-preview-canvas" id="studioPreviewCanvas"></div>
 
               <!-- Form Print & Custom Text Section -->
               <form id="printForm" method="POST" data-is-printed="<?= !empty($isPrinted) ? '1' : '0' ?>" data-is-ev="<?= $isEvChargerMenu ? '1' : '0' ?>" style="margin-top: 12px;">
@@ -4520,52 +4325,15 @@ if ($recordType === 'nameplate') {
               });
             }
 
-            // 2. Render Barcodes (Real or Samples)
+            // 2. Render Sticker-Sheet Preview (First 9 & Last 9)
             var actualList = <?= json_encode(array_values($displayList ?? [])) ?>;
-            if (actualList && actualList.length > 0) {
-              var renderLimit = Math.min(actualList.length, 100);
-              for (var i = 0; i < renderLimit; i++) {
-                try {
-                  JsBarcode("#studio_bc_" + i, String(actualList[i]), {
-                    format: "CODE128",
-                    displayValue: false,
-                    height: 38,
-                    width: 1.4,
-                    margin: 0
-                  });
-                } catch (e) {}
-              }
-              if (actualList.length > renderLimit) {
-                setTimeout(function () {
-                  for (var j = renderLimit; j < actualList.length; j++) {
-                    try {
-                      JsBarcode("#studio_bc_" + j, String(actualList[j]), {
-                        format: "CODE128",
-                        displayValue: false,
-                        height: 38,
-                        width: 1.4,
-                        margin: 0
-                      });
-                    } catch (e) {}
-                  }
-                }, 60);
-              }
-            } else {
-              // Draw 12 sample barcodes matching reference image
-              var sampleList = ["123309451001", "123307880047", "123007883059", "123307883080",
-                                "123309451001", "123307882052", "123307883053", "123307883084",
-                                "123309451003", "123307883008", "123307883079", "123303883000"];
-              for (var s = 0; s < 12; s++) {
-                try {
-                  JsBarcode("#studio_sample_bc_" + s, sampleList[s] || "123309451001", {
-                    format: "CODE128",
-                    displayValue: false,
-                    height: 38,
-                    width: 1.4,
-                    margin: 0
-                  });
-                } catch (e) {}
-              }
+            var studioPreviewCtrl = null;
+            if (typeof window.bindStudioStickerPreview === "function") {
+              studioPreviewCtrl = window.bindStudioStickerPreview({
+                numbers: actualList,
+                isEv: <?= $isEvChargerMenu ? 'true' : 'false' ?>,
+                batchLabel: <?= json_encode((string) ($pcbBatchLabel ?? 'Batch')) ?>
+              });
             }
 
             // 3. Print Dialog & Record Modal Flow
@@ -4576,30 +4344,6 @@ if ($recordType === 'nameplate') {
             var recordField = document.getElementById("recordBatchChoice");
             var yesBtn = document.getElementById("recordConfirmYes");
             var noBtn = document.getElementById("recordConfirmNo");
-
-            // Live update preview cards when Type Meter changes
-            var tmSelect = document.getElementById("typeMeterSelect");
-            if (tmSelect) {
-              tmSelect.addEventListener("change", function () {
-                var val = this.value;
-                if (val) {
-                  document.querySelectorAll(".studio-label-meter-type").forEach(function (el) {
-                    el.textContent = val;
-                  });
-                }
-              });
-            }
-            var evSelect = document.getElementById("evTypeNameSelect");
-            if (evSelect) {
-              evSelect.addEventListener("change", function () {
-                var val = this.value;
-                if (val) {
-                  document.querySelectorAll(".studio-label-meter-type").forEach(function (el) {
-                    el.textContent = val;
-                  });
-                }
-              });
-            }
 
             function triggerPrintFlow(e) {
               if (e && e.preventDefault) e.preventDefault();
@@ -4669,7 +4413,12 @@ if ($recordType === 'nameplate') {
               window.initEvChargerRange({
                 allNumbers: <?= json_encode(array_values($allNumbers ?? [])) ?>,
                 unprintedNumbers: <?= json_encode(array_values($unprintedNumbers ?? [])) ?>,
-                allowPrinted: true
+                allowPrinted: true,
+                onRangeChange: function (selectedNumbers) {
+                  if (studioPreviewCtrl) {
+                    studioPreviewCtrl.updateNumbers(selectedNumbers);
+                  }
+                }
               });
             }
             <?php endif; ?>
@@ -4834,9 +4583,9 @@ if ($recordType === 'nameplate') {
                   <option value=""><?= empty($selectedWONameplate) ? 'Select Batch' : '-- Select Batch --' ?></option>
                   <?php
                   if (!empty($selectedWONameplate)) {
-                      $safeWoNp = mysqli_real_escape_string($koneksi, $selectedWONameplate);
-                      $batchNameplateList = mysqli_query($koneksi, "SELECT * FROM nameplate_batch WHERE wo='$safeWoNp' ORDER BY id ASC");
-                      while ($batchNameplateList && $batchNp = mysqli_fetch_assoc($batchNameplateList)) {
+                      $safeWoNp = $koneksi->real_escape_string($selectedWONameplate);
+                      $batchNameplateList = $koneksi->query("SELECT * FROM nameplate_batch WHERE wo='$safeWoNp' ORDER BY id ASC");
+                      while ($batchNameplateList && $batchNp = $batchNameplateList->fetch_assoc()) {
                           $idNp = (int) $batchNp['id'];
                           $selNp = ($selectedBatchIdNameplate === $idNp) ? 'selected' : '';
                           $labelNp = htmlspecialchars($batchNp['nama_batch']);
@@ -7354,7 +7103,7 @@ if ($recordType === 'nameplate') {
           chunk.forEach(function(item, idx) {
             if (generateBarcode && item.main) {
               var id = "code_" + pageIndex + "_" + idx;
-              w.document.write('try{JsBarcode("#' + id + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, fontSize:11, height:54.5, width:3});}catch(e){}');
+              w.document.write('try{JsBarcode("#' + id + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, fontSize:11, height:54.5, width:3, margin:0});}catch(e){}');
             }
           });
         });

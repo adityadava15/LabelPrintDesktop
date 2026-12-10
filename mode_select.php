@@ -365,7 +365,7 @@ exit;
           </div>
 
           <h2 class="card-title">Mode Database</h2>
-          <p class="card-desc">Terhubung ke database server MySQL. Akses penuh ke seluruh fitur Work Order, Batch, dan sinkronisasi data.</p>
+          <p class="card-desc">Terhubung ke database server MySQL / PostgreSQL. Akses penuh ke seluruh fitur Work Order, Batch, dan sinkronisasi data.</p>
 
           <ul class="feature-list">
             <li class="check">

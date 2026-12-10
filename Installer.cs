@@ -193,7 +193,7 @@ namespace PCBBarcodePrintInstaller
             };
             lblInfo = new Label
             {
-                Text = "✨ Versi 2.4: Studio UI Modern, Mode Offline & Database, Direct Print Tanpa Popup, dan Default Printer Software.",
+                Text = "✨ Versi 2.4: Studio UI Modern, Mode Offline & Hybrid Database (MySQL / PostgreSQL), Direct Print Tanpa Popup, dan Default Printer Software.",
                 Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
                 ForeColor = Color.FromArgb(3, 105, 161),
                 Dock = DockStyle.Fill,

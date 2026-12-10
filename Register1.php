@@ -12,6 +12,7 @@ if (isset($_SESSION['username'])) {
 }
 
 require_once __DIR__ . '/db_config.php';
+ensureAppDbSchema($koneksi);
 
 $error = '';
 $success = '';

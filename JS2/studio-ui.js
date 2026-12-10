@@ -292,6 +292,224 @@
     }
   }
 
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatStickerDate(dateVal, isEv) {
+    var d = null;
+    if (dateVal && /^\d{4}-\d{2}-\d{2}$/.test(String(dateVal).trim())) {
+      var parts = String(dateVal).trim().split("-");
+      d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+    }
+    if (!d || isNaN(d.getTime())) {
+      d = new Date();
+    }
+    var dd = String(d.getDate()).padStart(2, "0");
+    var mm = String(d.getMonth() + 1).padStart(2, "0");
+    var yyyy = String(d.getFullYear());
+    return isEv ? (dd + "-" + mm + "-" + yyyy.slice(-2)) : (dd + "-" + mm + "-" + yyyy);
+  }
+
+  function buildStickerCustomText(opts, isSample) {
+    var isEv = !!(opts && opts.isEv);
+    var typeEl = document.getElementById(isEv ? "evTypeNameSelect" : "typeMeterSelect");
+    var dateEl = document.getElementById("printDateInput");
+    var typeText = (opts && typeof opts.typeText === "string")
+      ? opts.typeText.trim()
+      : (typeEl ? String(typeEl.value || "").trim() : "");
+    var dateVal = (opts && typeof opts.dateValue === "string" && opts.dateValue)
+      ? opts.dateValue
+      : (dateEl ? String(dateEl.value || "") : "");
+    var batchLabel = (opts && opts.batchLabel) ? String(opts.batchLabel).trim() : "Batch";
+    var dateStr = formatStickerDate(dateVal, isEv);
+
+    if (isSample) {
+      var sampleType = typeText || (isEv ? "EV CHARGER" : "HXE310");
+      var sampleBatch = (batchLabel && batchLabel !== "Batch") ? batchLabel : "Batch 1";
+      return isEv ? (sampleType + " " + dateStr) : (sampleType + " " + dateStr + " " + sampleBatch);
+    }
+
+    if (isEv) {
+      return [typeText, dateStr].filter(Boolean).join(" ");
+    }
+    return [typeText, dateStr, batchLabel].filter(Boolean).join(" ");
+  }
+
+  function renderStudioStickerPreview(opts) {
+    opts = opts || {};
+    var container = opts.container || document.getElementById("studioPreviewCanvas");
+    if (!container) return;
+
+    var totalTextEl = opts.totalTextEl || document.getElementById("studioPreviewTotalText");
+    var numbers = Array.isArray(opts.numbers) ? opts.numbers.map(String) : [];
+    var isEv = !!opts.isEv;
+    var batchLabel = opts.batchLabel ? String(opts.batchLabel).trim() : "Batch";
+    var isLocked = !!opts.isLocked;
+    var isSample = numbers.length === 0;
+
+    if (totalTextEl && !isLocked) {
+      if (isSample) {
+        totalTextEl.textContent = "Total: 0 Labels (Pilih Batch)";
+      } else {
+        totalTextEl.textContent = "Total: " + numbers.length + " Labels (Ready)";
+      }
+    }
+
+    var customText = buildStickerCustomText(opts, isSample);
+    var totalPages = 1;
+    var sheets = [];
+    var skippedPages = 0;
+    var skippedLabels = 0;
+
+    if (isSample) {
+      sheets.push({
+        pageNum: 1,
+        isSample: true,
+        items: [
+          "6003149566", "6003149567", "6003149568",
+          "6003149569", "6003149570", "6003149571",
+          "6003149572", "6003149573", "6003149574"
+        ]
+      });
+    } else {
+      totalPages = Math.ceil(numbers.length / 9);
+      var firstItems = numbers.slice(0, 9);
+      sheets.push({
+        pageNum: 1,
+        isSample: false,
+        items: firstItems
+      });
+
+      if (totalPages === 2) {
+        sheets.push({
+          pageNum: 2,
+          isSample: false,
+          items: numbers.slice(9)
+        });
+      } else if (totalPages >= 3) {
+        var lastStartIdx = (totalPages - 1) * 9;
+        var lastItems = numbers.slice(lastStartIdx);
+        skippedPages = totalPages - 2;
+        skippedLabels = Math.max(0, numbers.length - firstItems.length - lastItems.length);
+        sheets.push({
+          pageNum: totalPages,
+          isSample: false,
+          items: lastItems
+        });
+      }
+    }
+
+    var html = '<div class="studio-sticker-preview-list">';
+    var svgTasks = [];
+
+    for (var s = 0; s < sheets.length; s++) {
+      if (s === 1 && skippedPages > 0) {
+        html += '<div class="studio-sheet-divider">&bull;&bull;&bull; ' +
+          skippedPages + ' halaman di antara awal &amp; akhir (' + skippedLabels + ' label) &bull;&bull;&bull;</div>';
+      }
+
+      var sheet = sheets[s];
+      var badgeHtml = sheet.isSample
+        ? 'Contoh Halaman <span class="studio-sheet-page-num">1</span> dari 1'
+        : 'Halaman <span class="studio-sheet-page-num">' + sheet.pageNum + '</span> dari ' + totalPages;
+
+      html += '<div class="studio-sheet-card">';
+      html += '  <div class="studio-sheet-card-header">';
+      html += '    <span class="studio-sheet-page-badge">' + badgeHtml + '</span>';
+      html += '    <span class="studio-sheet-meta">' + sheet.items.length + ' label</span>';
+      html += '  </div>';
+      html += '  <div class="studio-sheet-paper">';
+      html += '    <div class="studio-sheet-grid">';
+
+      for (var c = 0; c < 9; c++) {
+        if (c < sheet.items.length) {
+          var code = sheet.items[c];
+          var svgId = "studio_sheet_bc_" + s + "_" + c;
+          svgTasks.push({ id: svgId, code: code });
+          html += '<div class="studio-sheet-cell">';
+          html += '  <div class="studio-sheet-svg-wrap"><svg id="' + svgId + '"></svg></div>';
+          if (isEv) {
+            html += '  <div class="studio-sheet-ev-line">';
+            html += '    <span class="studio-sheet-ev-code">' + escapeHtml(code) + '</span>';
+            html += '    <span class="studio-sheet-ev-batch">' + escapeHtml(batchLabel) + '</span>';
+            html += '  </div>';
+          } else {
+            html += '  <div class="studio-sheet-code">' + escapeHtml(code) + '</div>';
+          }
+          html += '  <div class="studio-sheet-custom">' + escapeHtml(customText) + '</div>';
+          html += '</div>';
+        } else {
+          html += '<div class="studio-sheet-cell is-empty"></div>';
+        }
+      }
+
+      html += '    </div>';
+      html += '  </div>';
+      html += '</div>';
+    }
+
+    html += '</div>';
+    container.innerHTML = html;
+
+    if (typeof global.JsBarcode === "function") {
+      for (var t = 0; t < svgTasks.length; t++) {
+        var task = svgTasks[t];
+        var svgEl = document.getElementById(task.id);
+        if (!svgEl) continue;
+        try {
+          global.JsBarcode(svgEl, task.code, {
+            format: "CODE128",
+            displayValue: false,
+            height: 40,
+            width: 1.8,
+            margin: 0
+          });
+          svgEl.setAttribute("shape-rendering", "crispEdges");
+          svgEl.setAttribute("preserveAspectRatio", "xMidYMid meet");
+        } catch (e) {}
+      }
+    }
+  }
+
+  function bindStudioStickerPreview(initialOpts) {
+    var state = Object.assign({}, initialOpts || {});
+    renderStudioStickerPreview(state);
+
+    var typeEl = document.getElementById(state.isEv ? "evTypeNameSelect" : "typeMeterSelect");
+    var dateEl = document.getElementById("printDateInput");
+
+    function refreshCustomTextOnly() {
+      var isSample = !Array.isArray(state.numbers) || state.numbers.length === 0;
+      var text = buildStickerCustomText(state, isSample);
+      var container = state.container || document.getElementById("studioPreviewCanvas");
+      if (!container) return;
+      container.querySelectorAll(".studio-sheet-custom").forEach(function (el) {
+        el.textContent = text;
+      });
+    }
+
+    if (typeEl) {
+      typeEl.addEventListener("change", refreshCustomTextOnly);
+    }
+    if (dateEl) {
+      dateEl.addEventListener("input", refreshCustomTextOnly);
+      dateEl.addEventListener("change", refreshCustomTextOnly);
+    }
+
+    return {
+      updateNumbers: function (newNumbers) {
+        state.numbers = Array.isArray(newNumbers) ? newNumbers.map(String) : [];
+        renderStudioStickerPreview(state);
+      }
+    };
+  }
+
   function initEvChargerRange(opts) {
     if (!opts) return;
     var startInput = document.getElementById("evStartNumber");
@@ -303,6 +521,7 @@
     var allNumbers = Array.isArray(opts.allNumbers) ? opts.allNumbers.map(String) : [];
     var unprintedNumbers = Array.isArray(opts.unprintedNumbers) ? opts.unprintedNumbers.map(String) : [];
     var allowPrinted = !!opts.allowPrinted;
+    var onRangeChange = typeof opts.onRangeChange === "function" ? opts.onRangeChange : null;
 
     var unprintedLookup = Object.create(null);
     for (var u = 0; u < unprintedNumbers.length; u++) {
@@ -339,6 +558,12 @@
       }
     }
 
+    function notifyRangeChange(selectedNumbers) {
+      if (onRangeChange && Array.isArray(selectedNumbers)) {
+        onRangeChange(selectedNumbers);
+      }
+    }
+
     function applyQuantity(rawQty, clampInput) {
       var qty = parseInt(rawQty, 10);
       if (isNaN(qty) || qty < 1) {
@@ -364,6 +589,7 @@
       if (clampInput && qty > maxAvail) {
         qtyInput.value = String(effectiveQty);
       }
+      notifyRangeChange(list.slice(0, effectiveQty));
     }
 
     function syncQtyFromRange() {
@@ -377,6 +603,7 @@
         var count = endIdx + 1;
         qtyInput.value = String(count);
         updateEstimate(count);
+        notifyRangeChange(list.slice(0, count));
       }
     }
 
@@ -400,6 +627,7 @@
           qtyInput.max = String(list.length);
           qtyInput.value = String(list.length);
           updateEstimate(list.length);
+          notifyRangeChange(list);
         }
       });
     }
@@ -413,6 +641,7 @@
         qtyInput.max = String(allNumbers.length);
         qtyInput.value = String(allNumbers.length);
         updateEstimate(allNumbers.length);
+        notifyRangeChange(allNumbers);
       });
     }
 
@@ -434,6 +663,8 @@
   global.hideAppLoadingScreen = hideAppLoadingScreen;
   global.updateStudioPrinterStatus = updateStudioPrinterStatus;
   global.openPrinterStudioSettings = openPrinterStudioSettings;
+  global.renderStudioStickerPreview = renderStudioStickerPreview;
+  global.bindStudioStickerPreview = bindStudioStickerPreview;
   global.initEvChargerRange = initEvChargerRange;
 
   window.addEventListener("load", function () {

@@ -1,9 +1,10 @@
 {
-  "host": "192.168.88.254",
-  "fallback_host": "192.168.2.254",
-  "port": 3307,
-  "username": "root",
-  "password": "",
-  "database": "test",
-  "timeout": 3
+    "driver": "pgsql",
+    "host": "192.168.89.16",
+    "fallback_host": "",
+    "port": 5432,
+    "username": "root",
+    "password": "hexing@2026",
+    "database": "pcb_barcode",
+    "timeout": 3
 }

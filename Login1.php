@@ -105,18 +105,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             }
         } else {
             $user = null;
-            $stmt = $conn->prepare("SELECT username, password, role FROM users WHERE username = ? LIMIT 1");
-            if ($stmt) {
-                $stmt->bind_param('s', $username);
-                if ($stmt->execute()) {
-                    $res = $stmt->get_result();
-                    $user = $res ? $res->fetch_assoc() : null;
+            $usersTableMissing = !dbTableExists($conn, 'users');
+            if (!$usersTableMissing) {
+                $stmt = $conn->prepare("SELECT username, password, role FROM users WHERE username = ? LIMIT 1");
+                if ($stmt) {
+                    $stmt->bind_param('s', $username);
+                    if ($stmt->execute()) {
+                        $res = $stmt->get_result();
+                        $user = $res ? $res->fetch_assoc() : null;
+                    }
+                    $stmt->close();
                 }
-                $stmt->close();
             }
             $conn->close();
 
-            if ($user && password_verify($password, (string) $user['password'])) {
+            if ($usersTableMissing) {
+                $feedback = 'Tabel users belum tersedia di database. Buka Pengaturan Database (ikon gir di kanan bawah) lalu klik Import test.sql atau Buat Tabel Kosong.';
+                $feedbackType = 'error';
+                if ($isJsonRequest) {
+                    respondLoginJson(503, ['success' => false, 'error' => $feedback]);
+                }
+            } elseif ($user && password_verify($password, (string) $user['password'])) {
                 session_regenerate_id(true);
                 $_SESSION['app_mode'] = 'database';
                 $_SESSION['username'] = $user['username'];

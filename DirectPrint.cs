@@ -2861,6 +2861,594 @@ namespace PCBBarcodePrint
             return CreateDCW("WINSPOOL", printerName, null, IntPtr.Zero);
         }
 
+        #region Native ZPL Mode (Option A - RAW Spooler for Zebra, preserving full Safety)
+
+        sealed class MiniJson
+        {
+            private readonly string _s;
+            private int _pos;
+
+            private MiniJson(string s)
+            {
+                _s = s ?? "";
+                _pos = 0;
+            }
+
+            public static object Parse(string json)
+            {
+                if (string.IsNullOrWhiteSpace(json)) return null;
+                return new MiniJson(json).ParseValue();
+            }
+
+            private void SkipWs()
+            {
+                while (_pos < _s.Length && char.IsWhiteSpace(_s[_pos])) _pos++;
+            }
+
+            private object ParseValue()
+            {
+                SkipWs();
+                if (_pos >= _s.Length) return null;
+                char c = _s[_pos];
+                if (c == '{') return ParseObject();
+                if (c == '[') return ParseArray();
+                if (c == '"') return ParseString();
+                if (c == 't' && _s.IndexOf("true", _pos, StringComparison.Ordinal) == _pos) { _pos += 4; return true; }
+                if (c == 'f' && _s.IndexOf("false", _pos, StringComparison.Ordinal) == _pos) { _pos += 5; return false; }
+                if (c == 'n' && _s.IndexOf("null", _pos, StringComparison.Ordinal) == _pos) { _pos += 4; return null; }
+                return ParseNumber();
+            }
+
+            private Dictionary<string, object> ParseObject()
+            {
+                Dictionary<string, object> dict = new Dictionary<string, object>(StringComparer.Ordinal);
+                _pos++; // '{'
+                SkipWs();
+                if (_pos < _s.Length && _s[_pos] == '}') { _pos++; return dict; }
+                while (_pos < _s.Length)
+                {
+                    SkipWs();
+                    if (_pos >= _s.Length || _s[_pos] != '"') break;
+                    string key = ParseString();
+                    SkipWs();
+                    if (_pos < _s.Length && _s[_pos] == ':') _pos++;
+                    object val = ParseValue();
+                    dict[key] = val;
+                    SkipWs();
+                    if (_pos < _s.Length && _s[_pos] == ',') { _pos++; continue; }
+                    if (_pos < _s.Length && _s[_pos] == '}') { _pos++; break; }
+                    break;
+                }
+                return dict;
+            }
+
+            private List<object> ParseArray()
+            {
+                List<object> list = new List<object>();
+                _pos++; // '['
+                SkipWs();
+                if (_pos < _s.Length && _s[_pos] == ']') { _pos++; return list; }
+                while (_pos < _s.Length)
+                {
+                    list.Add(ParseValue());
+                    SkipWs();
+                    if (_pos < _s.Length && _s[_pos] == ',') { _pos++; continue; }
+                    if (_pos < _s.Length && _s[_pos] == ']') { _pos++; break; }
+                    break;
+                }
+                return list;
+            }
+
+            private string ParseString()
+            {
+                _pos++; // '"'
+                StringBuilder sb = new StringBuilder();
+                while (_pos < _s.Length)
+                {
+                    char c = _s[_pos++];
+                    if (c == '"') return sb.ToString();
+                    if (c == '\\' && _pos < _s.Length)
+                    {
+                        char esc = _s[_pos++];
+                        if (esc == '"' || esc == '\\' || esc == '/') sb.Append(esc);
+                        else if (esc == 'b') sb.Append('\b');
+                        else if (esc == 'f') sb.Append('\f');
+                        else if (esc == 'n') sb.Append('\n');
+                        else if (esc == 'r') sb.Append('\r');
+                        else if (esc == 't') sb.Append('\t');
+                        else if (esc == 'u' && (_pos + 4) <= _s.Length)
+                        {
+                            int code;
+                            if (int.TryParse(_s.Substring(_pos, 4), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out code))
+                            {
+                                sb.Append((char)code);
+                            }
+                            _pos += 4;
+                        }
+                        else sb.Append(esc);
+                    }
+                    else
+                    {
+                        sb.Append(c);
+                    }
+                }
+                return sb.ToString();
+            }
+
+            private object ParseNumber()
+            {
+                int start = _pos;
+                while (_pos < _s.Length)
+                {
+                    char c = _s[_pos];
+                    if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') _pos++;
+                    else break;
+                }
+                double val;
+                if (double.TryParse(_s.Substring(start, _pos - start), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out val))
+                    return val;
+                return 0.0;
+            }
+        }
+
+        sealed class ZplPcbCell
+        {
+            public bool Empty;
+            public bool NoBarcode;
+            public bool IsEv;
+            public string Barcode;
+            public string Code;
+            public string Batch;
+            public string Custom;
+        }
+
+        sealed class ZplPcb3x3Payload
+        {
+            public string Template;
+            public bool Rotate180;
+            public double WidthMm;
+            public double HeightMm;
+            public List<List<ZplPcbCell>> Pages;
+        }
+
+        private static string DictStr(Dictionary<string, object> d, string key, string defVal = "")
+        {
+            object v;
+            if (d != null && d.TryGetValue(key, out v) && v != null) return v.ToString();
+            return defVal;
+        }
+
+        private static bool DictBool(Dictionary<string, object> d, string key, bool defVal = false)
+        {
+            object v;
+            if (d != null && d.TryGetValue(key, out v) && v is bool) return (bool)v;
+            return defVal;
+        }
+
+        private static double DictDouble(Dictionary<string, object> d, string key, double defVal = 0.0)
+        {
+            object v;
+            if (d != null && d.TryGetValue(key, out v) && v is double) return (double)v;
+            return defVal;
+        }
+
+        private static ZplPcb3x3Payload TryExtractPcb3x3Payload(string htmlPath)
+        {
+            try
+            {
+                if (!File.Exists(htmlPath)) return null;
+                string html = File.ReadAllText(htmlPath, Encoding.UTF8);
+                string marker = "id=\"appZplPayload\"";
+                int mIdx = html.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+                if (mIdx < 0) return null;
+
+                int gtIdx = html.IndexOf('>', mIdx);
+                if (gtIdx < 0) return null;
+
+                int endTagIdx = html.IndexOf("</script>", gtIdx + 1, StringComparison.OrdinalIgnoreCase);
+                if (endTagIdx < 0) return null;
+
+                string rawJson = html.Substring(gtIdx + 1, endTagIdx - (gtIdx + 1)).Trim().Replace("<\\/", "</");
+                Dictionary<string, object> root = MiniJson.Parse(rawJson) as Dictionary<string, object>;
+                if (root == null) return null;
+
+                string tpl = DictStr(root, "template");
+                if (!string.Equals(tpl, "pcb_3x3", StringComparison.Ordinal)) return null;
+
+                object pagesObj;
+                if (!root.TryGetValue("pages", out pagesObj)) return null;
+                List<object> rawPages = pagesObj as List<object>;
+                if (rawPages == null || rawPages.Count == 0) return null;
+
+                List<List<ZplPcbCell>> pages = new List<List<ZplPcbCell>>(rawPages.Count);
+                for (int p = 0; p < rawPages.Count; p++)
+                {
+                    List<object> rawCells = rawPages[p] as List<object>;
+                    if (rawCells == null) return null;
+                    List<ZplPcbCell> cells = new List<ZplPcbCell>(9);
+                    for (int c = 0; c < rawCells.Count && c < 9; c++)
+                    {
+                        Dictionary<string, object> cellObj = rawCells[c] as Dictionary<string, object>;
+                        if (cellObj == null || DictBool(cellObj, "empty"))
+                        {
+                            cells.Add(new ZplPcbCell { Empty = true });
+                            continue;
+                        }
+                        cells.Add(new ZplPcbCell
+                        {
+                            Empty = false,
+                            NoBarcode = DictBool(cellObj, "noBarcode"),
+                            IsEv = DictBool(cellObj, "isEv"),
+                            Barcode = DictStr(cellObj, "barcode"),
+                            Code = DictStr(cellObj, "code"),
+                            Batch = DictStr(cellObj, "batch"),
+                            Custom = DictStr(cellObj, "custom")
+                        });
+                    }
+                    pages.Add(cells);
+                }
+
+                double wMm = DictDouble(root, "widthMm", 79.95);
+                double hMm = DictDouble(root, "heightMm", 34.03);
+                if (wMm <= 0) wMm = 79.95;
+                if (hMm <= 0) hMm = 34.03;
+
+                return new ZplPcb3x3Payload
+                {
+                    Template = tpl,
+                    Rotate180 = DictBool(root, "rotate180"),
+                    WidthMm = wMm,
+                    HeightMm = hMm,
+                    Pages = pages
+                };
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool IsZebraTargetPrinter(string printerName)
+        {
+            IntPtr hPrn;
+            if (!OpenPrinterReadOnly(printerName, out hPrn)) return false;
+            try
+            {
+                uint needed = 0;
+                GetPrinter(hPrn, 2, IntPtr.Zero, 0, out needed);
+                if (needed > 0)
+                {
+                    IntPtr pBuf = Marshal.AllocHGlobal((int)needed);
+                    try
+                    {
+                        if (GetPrinter(hPrn, 2, pBuf, needed, out needed))
+                        {
+                            PRINTER_INFO_2 pi = (PRINTER_INFO_2)Marshal.PtrToStructure(pBuf, typeof(PRINTER_INFO_2));
+                            PrinterHardwareInfo hw = ResolvePrinterHardwareInfo(printerName, pi.pServerName, pi.pDriverName, pi.pPortName ?? "");
+                            return hw != null && hw.IsZebra;
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(pBuf);
+                    }
+                }
+            }
+            finally
+            {
+                ClosePrinter(hPrn);
+            }
+            return IsZebraIdentifier(printerName, "", "");
+        }
+
+        private static double QueryZebraPrinterDpi(string printerName, double widthMm, double heightMm)
+        {
+            IntPtr tmpHdc = IntPtr.Zero;
+            IntPtr tmpDm = IntPtr.Zero;
+            try
+            {
+                double wDip = widthMm * 96.0 / 25.4;
+                double hDip = heightMm * 96.0 / 25.4;
+                tmpHdc = CreateConfiguredPrinterDC(printerName, wDip, hDip, out tmpDm);
+                if (tmpHdc != IntPtr.Zero)
+                {
+                    int dx = GetDeviceCaps(tmpHdc, LOGPIXELSX);
+                    int dy = GetDeviceCaps(tmpHdc, LOGPIXELSY);
+                    int minDpi = Math.Min(dx, dy);
+                    if (minDpi >= 150 && minDpi <= 1200)
+                    {
+                        return minDpi;
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (tmpHdc != IntPtr.Zero)
+                {
+                    try { DeleteDC(tmpHdc); } catch { }
+                }
+                if (tmpDm != IntPtr.Zero)
+                {
+                    try { Marshal.FreeHGlobal(tmpDm); } catch { }
+                }
+            }
+            return 203.2;
+        }
+
+        private static int CountFollowingDigits(string s, int startIdx)
+        {
+            int count = 0;
+            for (int i = startIdx; i < s.Length; i++)
+            {
+                if (s[i] >= '0' && s[i] <= '9') count++;
+                else break;
+            }
+            return count;
+        }
+
+        private static int EstimateCode128Modules(string data)
+        {
+            if (string.IsNullOrEmpty(data)) return 35;
+            int modules = 35; // Start (11) + Checksum (11) + Stop (13)
+            bool inSubsetC = false;
+            int i = 0;
+            while (i < data.Length)
+            {
+                int digitsAhead = CountFollowingDigits(data, i);
+                if (!inSubsetC)
+                {
+                    if ((i == 0 && digitsAhead >= 2 && (digitsAhead % 2 == 0 || digitsAhead >= 4)) ||
+                        (i > 0 && digitsAhead >= 4))
+                    {
+                        if (i > 0) modules += 11; // Code C switch symbol
+                        inSubsetC = true;
+                        modules += 11;
+                        i += 2;
+                        continue;
+                    }
+                    modules += 11;
+                    i++;
+                }
+                else
+                {
+                    if (digitsAhead >= 2)
+                    {
+                        modules += 11;
+                        i += 2;
+                    }
+                    else
+                    {
+                        modules += 11; // Code B switch symbol
+                        inSubsetC = false;
+                        modules += 11;
+                        i++;
+                    }
+                }
+            }
+            return modules;
+        }
+
+        private static string FormatZplFd(string value, bool isBarcode)
+        {
+            if (string.IsNullOrEmpty(value)) return "^FD^FS";
+            string clean = value.Replace("\r", " ").Replace("\n", " ");
+            bool needsFh = clean.IndexOf('\\') >= 0 || clean.IndexOf('^') >= 0 || clean.IndexOf('~') >= 0 ||
+                           (isBarcode && clean.IndexOf('>') >= 0);
+            if (!needsFh)
+            {
+                return "^FD" + clean + "^FS";
+            }
+
+            StringBuilder sb = new StringBuilder(clean.Length + 16);
+            for (int i = 0; i < clean.Length; i++)
+            {
+                char ch = clean[i];
+                if (ch == '\\') sb.Append("\\5C");
+                else if (ch == '^') sb.Append("\\5E");
+                else if (ch == '~') sb.Append("\\7E");
+                else if (isBarcode && ch == '>') sb.Append("\\3E");
+                else sb.Append(ch);
+            }
+            return "^FH\\^FD" + sb.ToString() + "^FS";
+        }
+
+        private static string BuildPcb3x3Zpl(ZplPcb3x3Payload payload, int copies, double dpi)
+        {
+            double scale = dpi / 203.2;
+            int pw = Math.Max(100, (int)Math.Round(payload.WidthMm * dpi / 25.4));
+            int ll = Math.Max(60, (int)Math.Round(payload.HeightMm * dpi / 25.4));
+            int colW = pw / 3;
+            int rowH = ll / 3;
+            int defaultByW = Math.Max(2, (int)Math.Round(2.0 * scale));
+            int maxBcWidth = colW - Math.Max(6, (int)Math.Round(10.0 * scale));
+            int bcH = Math.Max(20, (int)Math.Round(46.0 * scale));
+            int rowTopPad = Math.Max(1, (int)Math.Round(4.0 * scale));
+            int gapAfterBc = Math.Max(2, (int)Math.Round(4.0 * scale));
+            int gapAfterCode = Math.Max(2, (int)Math.Round(18.0 * scale));
+            string orientCmd = payload.Rotate180 ? "^POI" : "^PON";
+
+            StringBuilder zpl = new StringBuilder(payload.Pages.Count * copies * 1500);
+            for (int c = 0; c < copies; c++)
+            {
+                for (int p = 0; p < payload.Pages.Count; p++)
+                {
+                    List<ZplPcbCell> cells = payload.Pages[p];
+                    zpl.Append("^XA\n^CI28\n^LH0,0\n^PW").Append(pw).Append("\n^LL").Append(ll).Append('\n').Append(orientCmd).Append('\n');
+
+                    for (int idx = 0; idx < cells.Count && idx < 9; idx++)
+                    {
+                        ZplPcbCell cell = cells[idx];
+                        if (cell == null || cell.Empty) continue;
+
+                        int row = idx / 3;
+                        int col = idx % 3;
+                        int colX = col * colW;
+                        int rowY = row * rowH;
+
+                        if (!cell.NoBarcode && !string.IsNullOrEmpty(cell.Barcode))
+                        {
+                            int modules = EstimateCode128Modules(cell.Barcode);
+                            int byW = defaultByW;
+                            while (byW > 1 && (modules * byW) > maxBcWidth)
+                            {
+                                byW--;
+                            }
+                            int bcW = modules * byW;
+                            int bcX = colX + Math.Max(2, (colW - bcW) / 2);
+                            int bcY = rowY + rowTopPad;
+
+                            zpl.Append("^BY").Append(byW).Append(",2.0,").Append(bcH)
+                               .Append("^FO").Append(bcX).Append(',').Append(bcY)
+                               .Append("^BCN,").Append(bcH).Append(",N,N,N,A")
+                               .Append(FormatZplFd(cell.Barcode, true)).Append('\n');
+
+                            int codeY = bcY + bcH + gapAfterBc;
+                            int custY = codeY + gapAfterCode;
+
+                            if (cell.IsEv)
+                            {
+                                int padX = Math.Max(4, (int)Math.Round(10.0 * scale));
+                                int evCodeH = Math.Max(10, (int)Math.Round(15.0 * scale));
+                                int evCodeW = Math.Max(9, (int)Math.Round(14.0 * scale));
+                                int evBatchH = Math.Max(9, (int)Math.Round(13.0 * scale));
+                                int evBatchW = Math.Max(8, (int)Math.Round(11.0 * scale));
+                                int leftW = Math.Max(40, colW - (int)Math.Round(70.0 * scale));
+                                int rightW = Math.Max(30, (int)Math.Round(55.0 * scale));
+                                int rightX = colX + colW - rightW - padX;
+
+                                if (!string.IsNullOrEmpty(cell.Code))
+                                {
+                                    zpl.Append("^FO").Append(colX + padX).Append(',').Append(codeY)
+                                       .Append("^A0N,").Append(evCodeH).Append(',').Append(evCodeW)
+                                       .Append("^FB").Append(leftW).Append(",1,0,L")
+                                       .Append(FormatZplFd(cell.Code, false)).Append('\n');
+                                }
+                                if (!string.IsNullOrEmpty(cell.Batch))
+                                {
+                                    zpl.Append("^FO").Append(rightX).Append(',').Append(codeY + Math.Max(1, (int)Math.Round(1.0 * scale)))
+                                       .Append("^A0N,").Append(evBatchH).Append(',').Append(evBatchW)
+                                       .Append("^FB").Append(rightW).Append(",1,0,R")
+                                       .Append(FormatZplFd(cell.Batch, false)).Append('\n');
+                                }
+                            }
+                            else if (!string.IsNullOrEmpty(cell.Code))
+                            {
+                                int codeH = Math.Max(10, (int)Math.Round(16.0 * scale));
+                                int codeW = Math.Max(9, (int)Math.Round(15.0 * scale));
+                                zpl.Append("^FO").Append(colX).Append(',').Append(codeY)
+                                   .Append("^A0N,").Append(codeH).Append(',').Append(codeW)
+                                   .Append("^FB").Append(colW).Append(",1,0,C")
+                                   .Append(FormatZplFd(cell.Code, false)).Append('\n');
+                            }
+
+                            if (!string.IsNullOrEmpty(cell.Custom))
+                            {
+                                int custH = Math.Max(9, (int)Math.Round(13.0 * scale));
+                                double baseCustW = cell.Custom.Length > 34 ? 9.5 : (cell.Custom.Length > 28 ? 10.5 : 11.5);
+                                int custW = Math.Max(8, (int)Math.Round(baseCustW * scale));
+                                zpl.Append("^FO").Append(colX).Append(',').Append(custY)
+                                   .Append("^A0N,").Append(custH).Append(',').Append(custW)
+                                   .Append("^FB").Append(colW).Append(",1,0,C")
+                                   .Append(FormatZplFd(cell.Custom, false)).Append('\n');
+                            }
+                        }
+                        else
+                        {
+                            int c1Y = rowY + Math.Max(6, (int)Math.Round(22.0 * scale));
+                            int c2Y = rowY + Math.Max(16, (int)Math.Round(48.0 * scale));
+                            if (!string.IsNullOrEmpty(cell.Code))
+                            {
+                                zpl.Append("^FO").Append(colX).Append(',').Append(c1Y)
+                                   .Append("^A0N,").Append(Math.Max(12, (int)Math.Round(20.0 * scale))).Append(',').Append(Math.Max(10, (int)Math.Round(18.0 * scale)))
+                                   .Append("^FB").Append(colW).Append(",1,0,C")
+                                   .Append(FormatZplFd(cell.Code, false)).Append('\n');
+                            }
+                            if (!string.IsNullOrEmpty(cell.Custom))
+                            {
+                                zpl.Append("^FO").Append(colX).Append(',').Append(c2Y)
+                                   .Append("^A0N,").Append(Math.Max(10, (int)Math.Round(16.0 * scale))).Append(',').Append(Math.Max(9, (int)Math.Round(14.0 * scale)))
+                                   .Append("^FB").Append(colW).Append(",1,0,C")
+                                   .Append(FormatZplFd(cell.Custom, false)).Append('\n');
+                            }
+                        }
+                    }
+
+                    zpl.Append("^XZ\n");
+                }
+            }
+            return zpl.ToString();
+        }
+
+        private static void SendRawZplDocument(string printerName, byte[] zplBytes)
+        {
+            IntPtr hPrn;
+            if (!OpenPrinterReadOnly(printerName, out hPrn))
+            {
+                int err = Marshal.GetLastWin32Error();
+                throw new Exception("Gagal membuka printer Zebra '" + printerName + "' (Win32 Error " + err + ").");
+            }
+
+            try
+            {
+                DOC_INFO_1W di = new DOC_INFO_1W
+                {
+                    pDocName = "PCB Barcode Print",
+                    pOutputFile = null,
+                    pDatatype = "RAW"
+                };
+
+                uint jobId = StartDocPrinterW(hPrn, 1, ref di);
+                if (jobId == 0)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    throw new Exception("Gagal memulai dokumen RAW ZPL di Windows Spooler (Win32 Error " + err + ").");
+                }
+
+                try
+                {
+                    if (!StartPagePrinter(hPrn))
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        throw new Exception("Gagal memulai halaman RAW ZPL di Spooler (Win32 Error " + err + ").");
+                    }
+
+                    try
+                    {
+                        int offset = 0;
+                        const int chunkSize = 32768;
+                        while (offset < zplBytes.Length)
+                        {
+                            int len = Math.Min(chunkSize, zplBytes.Length - offset);
+                            byte[] chunk = new byte[len];
+                            System.Buffer.BlockCopy(zplBytes, offset, chunk, 0, len);
+                            uint written = 0;
+                            if (!WritePrinter(hPrn, chunk, (uint)len, out written) || written == 0)
+                            {
+                                int err = Marshal.GetLastWin32Error();
+                                throw new Exception("Gagal menulis perintah ZPL ke Windows Spooler (Win32 Error " + err + ").");
+                            }
+                            offset += (int)written;
+                        }
+                    }
+                    finally
+                    {
+                        EndPagePrinter(hPrn);
+                    }
+                }
+                finally
+                {
+                    EndDocPrinter(hPrn);
+                }
+            }
+            finally
+            {
+                ClosePrinter(hPrn);
+            }
+        }
+
+        #endregion
+
         [MTAThread]
         static int Main(string[] args)
         {
@@ -2958,12 +3546,17 @@ namespace PCBBarcodePrint
             int copies = 1;
             string outputFile = null;
             bool dryRun = false;
+            bool zplPreview = false;
 
             for (int i = 2; i < args.Length; i++)
             {
                 if (args[i] == "--dry-run")
                 {
                     dryRun = true;
+                }
+                else if (args[i] == "--zpl-preview")
+                {
+                    zplPreview = true;
                 }
                 else if (args[i] == "--copies" && (i + 1) < args.Length)
                 {
@@ -2994,7 +3587,7 @@ namespace PCBBarcodePrint
             }
 
             // PHASE 1: Pre-Print Safety Check (ringan & non-blocking sebelum render/spool)
-            if (!dryRun && string.IsNullOrEmpty(outputFile))
+            if (!dryRun && !zplPreview && string.IsNullOrEmpty(outputFile))
             {
                 SafetyEvaluation preCheck = EvaluateAndEnforceSafety(printerName, true);
                 if (preCheck.Triggered)
@@ -3011,6 +3604,55 @@ namespace PCBBarcodePrint
 
             try
             {
+                // OPTION A (Native ZPL RAW Mode untuk printer Zebra pada layout PCB/EV 3x3)
+                if ((inputPath.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ||
+                     inputPath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)) &&
+                    !dryRun && string.IsNullOrEmpty(outputFile))
+                {
+                    ZplPcb3x3Payload zplPayload = TryExtractPcb3x3Payload(inputPath);
+                    if (zplPayload != null && (zplPreview || IsZebraTargetPrinter(printerName)))
+                    {
+                        double zebraDpi = zplPreview
+                            ? ((fallbackDpi >= 150 && fallbackDpi <= 400) ? fallbackDpi : 203.2)
+                            : QueryZebraPrinterDpi(printerName, zplPayload.WidthMm, zplPayload.HeightMm);
+                        string zplText = BuildPcb3x3Zpl(zplPayload, copies, zebraDpi);
+
+                        if (zplPreview)
+                        {
+                            Console.Write(zplText);
+                            return 0;
+                        }
+
+                        // Re-check safety tepat sebelum membuka dokumen RAW di Windows Spooler
+                        SafetyEvaluation zplMidCheck = EvaluateAndEnforceSafety(printerName, true);
+                        if (zplMidCheck.Triggered)
+                        {
+                            Console.WriteLine(FormatSafetyJson(printerName, zplMidCheck));
+                            return 0;
+                        }
+
+                        int totalZplPages = zplPayload.Pages.Count * copies;
+                        SendRawZplDocument(printerName, Encoding.UTF8.GetBytes(zplText));
+
+                        // Cek cepat pasca-EndDocPrinter (sama persis dengan jalur GDI agar safety watchdog tetap aktif)
+                        ClearJobTrackerFile();
+                        Thread.Sleep(450);
+                        SafetyEvaluation zplPostCheck = EvaluateAndEnforceSafety(printerName, true, totalZplPages);
+                        if (zplPostCheck.Triggered)
+                        {
+                            Console.WriteLine(FormatSafetyJson(printerName, zplPostCheck));
+                            return 0;
+                        }
+
+                        Console.WriteLine(string.Format(
+                            "{{\"success\":true,\"safety_triggered\":false,\"pages\":{0},\"printer\":\"{1}\",\"mode\":\"zpl\"}}",
+                            totalZplPages,
+                            EscapeJson(printerName)
+                        ));
+                        return 0;
+                    }
+                }
+
                 if (inputPath.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ||
                     inputPath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase))
                 {
@@ -3069,7 +3711,7 @@ namespace PCBBarcodePrint
                 double renderDpiX = devDpiX / scaleDown;
                 double renderDpiY = devDpiY / scaleDown;
                 double effectiveDpi = Math.Min(renderDpiX, renderDpiY);
-                int threshold = (effectiveDpi <= 240.0) ? 118 : 128;
+                int threshold = (effectiveDpi <= 240.0) ? 165 : 155;
 
                 // PHASE 3: Pre-render SELURUH halaman secara berurutan ke 1-bpp monochrome DIB di RAM SEBELUM StartDocW.
                 // Eksekusi sekuensial menghindari race condition native WinRT PdfDocument/Direct2D saat jumlah halaman >= 20
@@ -3127,305 +3769,76 @@ namespace PCBBarcodePrint
                     }
                 }
 
-                // Deteksi apakah printer tujuan adalah printer label thermal (Zebra / TSC / Xprinter / Godex / dll.)
-                bool isThermalPrinter = false;
-                PrinterHardwareInfo targetHw = null;
-                if (string.IsNullOrEmpty(outputFile))
+                // PHASE 4: Single-Job Continuous GDI Spooling (tanpa pemecahan batch per 6 halaman)
+                // Seluruh halaman dikirim dalam satu dokumen StartDocW/EndDoc yang kontinu agar printer thermal
+                // tidak berhenti/jeda/reset di tengah jalan setiap beberapa label.
+                bool docEnded = false;
+                try
                 {
-                    IntPtr hCheck;
-                    if (OpenPrinterReadOnly(printerName, out hCheck))
-                    {
-                        try
-                        {
-                            uint needed = 0;
-                            GetPrinter(hCheck, 2, IntPtr.Zero, 0, out needed);
-                            if (needed > 0)
-                            {
-                                IntPtr pBuf = Marshal.AllocHGlobal((int)needed);
-                                try
-                                {
-                                    if (GetPrinter(hCheck, 2, pBuf, needed, out needed))
-                                    {
-                                        PRINTER_INFO_2 piCheck = (PRINTER_INFO_2)Marshal.PtrToStructure(pBuf, typeof(PRINTER_INFO_2));
-                                        string drv = piCheck.pDriverName ?? "";
-                                        targetHw = ResolvePrinterHardwareInfo(printerName, piCheck.pServerName, drv, piCheck.pPortName ?? "");
-                                        string combined = (printerName + " " + drv).ToLowerInvariant();
-                                        bool isKnownOfficePrinter =
-                                            combined.Contains("laserjet") || combined.Contains("inkjet") ||
-                                            combined.Contains("canon g") || combined.Contains("pixma") ||
-                                            combined.Contains("epson l") || combined.Contains("deskjet") ||
-                                            combined.Contains("officejet") || combined.Contains("brother dcp") ||
-                                            combined.Contains("brother mfc") || combined.Contains("onenote") ||
-                                            combined.Contains("print to pdf") || combined.Contains("xps");
-                                        bool isSmallLabelStock = (pages[0].WidthDip <= 500.0 && pages[0].HeightDip <= 500.0);
+                    float hmX100 = (float)(-offX * 100.0 / devDpiX);
+                    float hmY100 = (float)(-offY * 100.0 / devDpiY);
 
-                                        isThermalPrinter = targetHw.IsZebra ||
-                                            (!isKnownOfficePrinter && isSmallLabelStock) ||
-                                            combined.Contains("zdesigner") || combined.Contains("zebra") ||
-                                            combined.Contains("tsc") || combined.Contains("xprinter") ||
-                                            combined.Contains("xp-") || combined.Contains("barcode") ||
-                                            combined.Contains("thermal") || combined.Contains("godex") ||
-                                            combined.Contains("argox") || combined.Contains("sato") ||
-                                            combined.Contains("honeywell") || combined.Contains("intermec") ||
-                                            combined.Contains("datamax") || combined.Contains("bixolon") ||
-                                            combined.Contains("citizen") || combined.Contains("gprinter") ||
-                                            combined.Contains("hprt") || combined.Contains("rongta") ||
-                                            combined.Contains("postek") || combined.Contains("4barcode") ||
-                                            combined.Contains("seagull");
-                                    }
-                                }
-                                finally
-                                {
-                                    Marshal.FreeHGlobal(pBuf);
-                                }
+                    DOCINFOW docInfo = new DOCINFOW
+                    {
+                        cbSize = Marshal.SizeOf(typeof(DOCINFOW)),
+                        lpszDocName = "PCB Barcode Print",
+                        lpszOutput = string.IsNullOrEmpty(outputFile) ? null : outputFile,
+                        lpszDatatype = null,
+                        fwType = 0
+                    };
+
+                    int jobId = StartDocW(hdc, ref docInfo);
+                    if (jobId <= 0)
+                    {
+                        int winErr = Marshal.GetLastWin32Error();
+                        throw new Exception("Gagal memulai dokumen cetak di Windows Spooler (Win32 Error " + winErr + ").");
+                    }
+
+                    for (int globalPageIdx = 0; globalPageIdx < printSequence.Count; globalPageIdx++)
+                    {
+                        PreRendered1bppPage rp = printSequence[globalPageIdx];
+                        if (StartPage(hdc) <= 0)
+                        {
+                            throw new Exception("Gagal memulai halaman cetak ke-" + (globalPageIdx + 1) + ".");
+                        }
+
+                        SetStretchBltMode(hdc, COLORONCOLOR);
+                        int drawnLines = StretchDIBits(
+                            hdc,
+                            offX, offY, rp.DevW, rp.DevH,
+                            0, 0, rp.SrcW, rp.SrcH,
+                            rp.DibBits, rp.Bmi, DIB_RGB_COLORS, SRCCOPY
+                        );
+
+                        if (drawnLines <= 0)
+                        {
+                            using (Graphics g = Graphics.FromHdc(hdc))
+                            using (Bitmap monoBmp = Create1bppBitmapFromBottomUpDib(rp.DibBits, rp.SrcW, rp.SrcH, rp.DibStride, (float)renderDpiX, (float)renderDpiY))
+                            {
+                                g.PageUnit = GraphicsUnit.Display;
+                                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                                g.PixelOffsetMode = PixelOffsetMode.Half;
+                                g.SmoothingMode = SmoothingMode.None;
+                                float targetW = (float)(rp.WidthDip * 100.0 / 96.0);
+                                float targetH = (float)(rp.HeightDip * 100.0 / 96.0);
+                                g.DrawImage(monoBmp, new RectangleF(-hmX100, -hmY100, targetW, targetH));
                             }
                         }
-                        finally
+
+                        if (EndPage(hdc) <= 0)
                         {
-                            ClosePrinter(hCheck);
+                            throw new Exception("Gagal menutup halaman cetak ke-" + (globalPageIdx + 1) + ".");
                         }
                     }
+
+                    EndDoc(hdc);
+                    docEnded = true;
                 }
-
-                // PHASE 4: Paced Micro-Batch GDI Spooling untuk Printer Label Thermal (maksimal 6 label per batch).
-                // Pada printer Zebra GK420t / ZDesigner, perintah ~DGR (Download Graphic) dieksekusi langsung di DRAM R:
-                // saat diterima dari USB, sedangkan ^IDR (penghapus grafik) baru jalan setelah label fisik keluar.
-                // Mengirim banyak halaman grafik sekaligus atau memulai batch baru sebelum batch lama 0 di buffer
-                // menyebabkan DRAM R: penuh / nama grafik R: tertimpa -> label ke-skip atau tercetak numpuk.
-                // Dengan batch 6 label + menunggu ActiveJobs == 0 + usbPipeDrainGrace + BufferFormats == 0,
-                // setiap batch tercetak utuh bersih tanpa ada label yang terlewat maupun menumpuk.
-                int batchSize = (isThermalPrinter && printSequence.Count > 6) ? 6 : printSequence.Count;
-
-                for (int batchStart = 0; batchStart < printSequence.Count; batchStart += batchSize)
+                finally
                 {
-                    int batchCount = Math.Min(batchSize, printSequence.Count - batchStart);
-                    IntPtr batchHdc = hdc;
-                    IntPtr batchDevMode = IntPtr.Zero;
-
-                    if (batchStart > 0)
+                    if (!docEnded && hdc != IntPtr.Zero)
                     {
-                        batchHdc = CreateConfiguredPrinterDC(printerName, pages[0].WidthDip, pages[0].HeightDip, out batchDevMode);
-                        if (batchHdc == IntPtr.Zero)
-                        {
-                            throw new Exception("Gagal menyiapkan konteks cetak batch lanjutan untuk printer: " + printerName);
-                        }
-                    }
-
-                    Stopwatch batchSw = Stopwatch.StartNew();
-                    bool docEnded = false;
-                    try
-                    {
-                        int bOffX = -GetDeviceCaps(batchHdc, PHYSICALOFFSETX);
-                        int bOffY = -GetDeviceCaps(batchHdc, PHYSICALOFFSETY);
-                        float hmX100 = (float)(-bOffX * 100.0 / devDpiX);
-                        float hmY100 = (float)(-bOffY * 100.0 / devDpiY);
-
-                        DOCINFOW docInfo = new DOCINFOW
-                        {
-                            cbSize = Marshal.SizeOf(typeof(DOCINFOW)),
-                            lpszDocName = "PCB Barcode Print",
-                            lpszOutput = string.IsNullOrEmpty(outputFile) ? null : outputFile,
-                            lpszDatatype = null,
-                            fwType = 0
-                        };
-
-                        int jobId = StartDocW(batchHdc, ref docInfo);
-                        if (jobId <= 0)
-                        {
-                            int winErr = Marshal.GetLastWin32Error();
-                            throw new Exception("Gagal memulai dokumen cetak di Windows Spooler (Win32 Error " + winErr + ").");
-                        }
-
-                        for (int j = 0; j < batchCount; j++)
-                        {
-                            int globalPageIdx = batchStart + j;
-                            PreRendered1bppPage rp = printSequence[globalPageIdx];
-                            if (StartPage(batchHdc) <= 0)
-                            {
-                                throw new Exception("Gagal memulai halaman cetak ke-" + (globalPageIdx + 1) + ".");
-                            }
-
-                            SetStretchBltMode(batchHdc, COLORONCOLOR);
-                            int drawnLines = StretchDIBits(
-                                batchHdc,
-                                bOffX, bOffY, rp.DevW, rp.DevH,
-                                0, 0, rp.SrcW, rp.SrcH,
-                                rp.DibBits, rp.Bmi, DIB_RGB_COLORS, SRCCOPY
-                            );
-
-                            if (drawnLines <= 0)
-                            {
-                                using (Graphics g = Graphics.FromHdc(batchHdc))
-                                using (Bitmap monoBmp = Create1bppBitmapFromBottomUpDib(rp.DibBits, rp.SrcW, rp.SrcH, rp.DibStride, (float)renderDpiX, (float)renderDpiY))
-                                {
-                                    g.PageUnit = GraphicsUnit.Display;
-                                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
-                                    g.PixelOffsetMode = PixelOffsetMode.Half;
-                                    g.SmoothingMode = SmoothingMode.None;
-                                    float targetW = (float)(rp.WidthDip * 100.0 / 96.0);
-                                    float targetH = (float)(rp.HeightDip * 100.0 / 96.0);
-                                    g.DrawImage(monoBmp, new RectangleF(-hmX100, -hmY100, targetW, targetH));
-                                }
-                            }
-
-                            if (EndPage(batchHdc) <= 0)
-                            {
-                                throw new Exception("Gagal menutup halaman cetak ke-" + (globalPageIdx + 1) + ".");
-                            }
-                        }
-
-                        EndDoc(batchHdc);
-                        docEnded = true;
-                    }
-                    finally
-                    {
-                        if (!docEnded && batchHdc != IntPtr.Zero)
-                        {
-                            try { AbortDoc(batchHdc); } catch { }
-                        }
-                        if (batchStart > 0)
-                        {
-                            if (batchHdc != IntPtr.Zero)
-                            {
-                                try { DeleteDC(batchHdc); } catch { }
-                            }
-                            if (batchDevMode != IntPtr.Zero)
-                            {
-                                try { Marshal.FreeHGlobal(batchDevMode); } catch { }
-                            }
-                        }
-                    }
-
-                    // Jika masih ada batch berikutnya, tunggu hingga batch saat ini 100% keluar dari Spooler,
-                    // jeda drain USB selesai (agar ~HS tidak menyisip di ekor paket ZPL usbprint.sys),
-                    // dan seluruh format di buffer RAM printer Zebra benar-benar habis (BufferFormats == 0)
-                    // sehingga ~DGR batch berikutnya tidak pernah menimpa grafik batch sebelumnya (anti-skip & anti-numpuk).
-                    if (batchStart + batchCount < printSequence.Count && string.IsNullOrEmpty(outputFile))
-                    {
-                        ClearJobTrackerFile();
-                        double feedLengthMm = Math.Max(14.0, (pages[0].HeightDip * 25.4 / 96.0) + 3.0);
-                        int minPhysicalBatchMs = Math.Max(900, (int)Math.Round(batchCount * (feedLengthMm / 101.6) * 1000.0));
-                        int conservativeNonHsPaceMs = Math.Max(1500, (int)Math.Round(batchCount * (feedLengthMm / 50.8) * 1000.0));
-                        int stallHardLimitMs = Math.Max(25000, batchCount * 3500);
-                        long spoolIdleSinceMs = -1;
-
-                        while (true)
-                        {
-                            Thread.Sleep(260);
-                            long elapsedMs = batchSw.ElapsedMilliseconds;
-
-                            // Fase 1: Selama Spooler masih memiliki job atau baru saja kosong < 450ms,
-                            // JANGAN sentuh raw USB ~HS — cek status Spooler & status PnP saja.
-                            if (spoolIdleSinceMs < 0 || (elapsedMs - spoolIdleSinceMs) < 450)
-                            {
-                                IntPtr hSpool;
-                                int spoolJobs = 0;
-                                bool spoolPausedOrOffline = false;
-                                if (OpenPrinterReadOnly(printerName, out hSpool))
-                                {
-                                    try
-                                    {
-                                        int fJobs;
-                                        spoolJobs = GetSpoolerJobs(hSpool, out fJobs).Count;
-                                        uint n2 = 0;
-                                        GetPrinter(hSpool, 2, IntPtr.Zero, 0, out n2);
-                                        if (n2 > 0)
-                                        {
-                                            IntPtr pB = Marshal.AllocHGlobal((int)n2);
-                                            try
-                                            {
-                                                if (GetPrinter(hSpool, 2, pB, n2, out n2))
-                                                {
-                                                    PRINTER_INFO_2 piS = (PRINTER_INFO_2)Marshal.PtrToStructure(pB, typeof(PRINTER_INFO_2));
-                                                    if ((piS.Status & (PRINTER_STATUS_PAUSED | PRINTER_STATUS_OFFLINE | PRINTER_STATUS_NOT_AVAILABLE | PRINTER_STATUS_ERROR | PRINTER_STATUS_USER_INTERVENTION | PRINTER_STATUS_DOOR_OPEN | PRINTER_STATUS_PAPER_OUT)) != 0)
-                                                    {
-                                                        spoolPausedOrOffline = true;
-                                                    }
-                                                }
-                                            }
-                                            finally
-                                            {
-                                                Marshal.FreeHGlobal(pB);
-                                            }
-                                        }
-                                    }
-                                    finally
-                                    {
-                                        ClosePrinter(hSpool);
-                                    }
-                                }
-
-                                if (spoolPausedOrOffline || elapsedMs >= stallHardLimitMs)
-                                {
-                                    SafetyEvaluation faultEval = EvaluateAndEnforceSafety(printerName, true, batchCount);
-                                    if (faultEval.Triggered)
-                                    {
-                                        Console.WriteLine(FormatSafetyJson(printerName, faultEval));
-                                        return 0;
-                                    }
-                                    if (elapsedMs >= stallHardLimitMs)
-                                    {
-                                        SafetyEvaluation stalledEval = ApplyPausedOrStoppedEvaluation(
-                                            faultEval,
-                                            printerName,
-                                            targetHw,
-                                            "Antrean cetak tertahan melebihi batas waktu normal (indikasi tombol Pause tertekan atau kertas tertahan)",
-                                            true
-                                        );
-                                        Console.WriteLine(FormatSafetyJson(printerName, stalledEval));
-                                        return 0;
-                                    }
-                                }
-
-                                if (spoolJobs > 0)
-                                {
-                                    spoolIdleSinceMs = -1;
-                                    continue;
-                                }
-
-                                if (spoolIdleSinceMs < 0)
-                                {
-                                    spoolIdleSinceMs = elapsedMs;
-                                }
-
-                                if ((elapsedMs - spoolIdleSinceMs) < 450)
-                                {
-                                    continue;
-                                }
-                            }
-
-                            SafetyEvaluation interEval = EvaluateAndEnforceSafety(printerName, true, batchCount);
-                            if (interEval.Triggered)
-                            {
-                                Console.WriteLine(FormatSafetyJson(printerName, interEval));
-                                return 0;
-                            }
-
-                            if (interEval.ActiveJobs > 0)
-                            {
-                                spoolIdleSinceMs = -1;
-                                continue;
-                            }
-
-                            if (targetHw != null && targetHw.IsZebra && interEval.ZebraHsOk)
-                            {
-                                if (elapsedMs >= minPhysicalBatchMs && interEval.BufferFormats == 0)
-                                {
-                                    break;
-                                }
-                                if (elapsedMs >= stallHardLimitMs)
-                                {
-                                    break;
-                                }
-                            }
-                            else
-                            {
-                                if (elapsedMs >= conservativeNonHsPaceMs)
-                                {
-                                    break;
-                                }
-                            }
-                        }
+                        try { AbortDoc(hdc); } catch { }
                     }
                 }
 

@@ -593,6 +593,216 @@ body.light-theme .studio-brand-version {
   line-height: 1 !important;
 }
 
+/* Sticker-Sheet Preview (First 9 & Last 9 matching 3x3 Print Output) */
+.studio-sticker-preview-list {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 18px !important;
+  padding: 8px 6px 12px !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+.studio-sheet-card {
+  width: 100% !important;
+  max-width: 560px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+  box-sizing: border-box !important;
+}
+
+.studio-sheet-card-header {
+  width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+  flex-wrap: wrap !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: #cbd5e1 !important;
+  line-height: 1.25 !important;
+  user-select: none !important;
+}
+
+.studio-sheet-page-badge {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  background: rgba(30, 41, 59, 0.92) !important;
+  border: 1px solid rgba(96, 165, 250, 0.35) !important;
+  color: #e2e8f0 !important;
+  padding: 4px 11px !important;
+  border-radius: 999px !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.01em !important;
+  white-space: nowrap !important;
+}
+
+.studio-sheet-page-num {
+  color: #60a5fa !important;
+}
+
+.studio-sheet-meta {
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  color: #94a3b8 !important;
+  white-space: nowrap !important;
+}
+
+.studio-sheet-paper {
+  width: 100% !important;
+  background: #ffffff !important;
+  color: #000000 !important;
+  border-radius: 7px !important;
+  padding: 14px 18px !important;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.3) !important;
+  box-sizing: border-box !important;
+  overflow: hidden !important;
+}
+
+.studio-sheet-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  column-gap: 16px !important;
+  row-gap: 10px !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+.studio-sheet-cell {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  text-align: center !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.studio-sheet-cell.is-empty {
+  min-height: 54px !important;
+}
+
+.studio-sheet-svg-wrap {
+  width: 100% !important;
+  display: flex !important;
+  justify-content: center !important;
+  align-items: center !important;
+}
+
+.studio-sheet-svg-wrap svg {
+  width: 100% !important;
+  max-width: 152px !important;
+  height: 34px !important;
+  display: block !important;
+  shape-rendering: crispEdges !important;
+  overflow: visible !important;
+}
+
+.studio-sheet-code {
+  width: 100% !important;
+  font-family: Calibri, "Segoe UI", Arial, sans-serif !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  color: #000000 !important;
+  line-height: 1.15 !important;
+  margin-top: 3px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.studio-sheet-ev-line {
+  width: 100% !important;
+  display: flex !important;
+  align-items: baseline !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+  margin-top: 3px !important;
+  padding: 0 4px !important;
+  box-sizing: border-box !important;
+}
+
+.studio-sheet-ev-code {
+  font-family: Calibri, "Segoe UI", Arial, sans-serif !important;
+  font-size: 10.5px !important;
+  font-weight: 700 !important;
+  color: #000000 !important;
+  line-height: 1.15 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.studio-sheet-ev-batch {
+  font-family: Calibri, "Segoe UI", Arial, sans-serif !important;
+  font-size: 9.5px !important;
+  font-weight: 700 !important;
+  color: #111111 !important;
+  line-height: 1.15 !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+.studio-sheet-custom {
+  width: 100% !important;
+  font-family: Calibri, "Segoe UI", Arial, sans-serif !important;
+  font-size: 9.5px !important;
+  font-weight: 700 !important;
+  color: #111111 !important;
+  line-height: 1.15 !important;
+  margin-top: 1px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  min-height: 11px !important;
+}
+
+.studio-sheet-divider {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 3px 12px !important;
+  border-radius: 999px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  color: #94a3b8 !important;
+  background: rgba(30, 41, 59, 0.55) !important;
+  border: 1px dashed rgba(148, 163, 184, 0.3) !important;
+  letter-spacing: 0.02em !important;
+  user-select: none !important;
+}
+
+body.light-theme .studio-sheet-page-badge {
+  background: #e2e8f0 !important;
+  border-color: #94a3b8 !important;
+  color: #1e293b !important;
+}
+
+body.light-theme .studio-sheet-page-num {
+  color: #0284c7 !important;
+}
+
+body.light-theme .studio-sheet-meta {
+  color: #475569 !important;
+}
+
+body.light-theme .studio-sheet-paper {
+  border: 1px solid rgba(15, 23, 42, 0.14) !important;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14) !important;
+}
+
+body.light-theme .studio-sheet-divider {
+  background: #e2e8f0 !important;
+  border-color: #94a3b8 !important;
+  color: #475569 !important;
+}
+
 /* Bottom Action Bar & Custom Text */
 .studio-custom-text-box {
   margin-top: 12px !important;
