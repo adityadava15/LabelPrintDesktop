@@ -3002,13 +3002,37 @@ namespace PCBBarcodePrint
             public string Custom;
         }
 
-        sealed class ZplPcb3x3Payload
+        sealed class ZplNameplateCell
+        {
+            public bool Empty;
+            public bool NoBarcode;
+            public bool NoQr;
+            public string Barcode;
+            public string Serial;
+            public string Prod;
+            public string ProdAlign;
+            public string Qr;
+            public string QrLabel;
+        }
+
+        sealed class ZplTemplatePayload
         {
             public string Template;
             public bool Rotate180;
             public double WidthMm;
             public double HeightMm;
-            public List<List<ZplPcbCell>> Pages;
+            public List<List<ZplPcbCell>> PcbPages;
+            public List<List<ZplNameplateCell>> NameplatePages;
+
+            public int PageCount
+            {
+                get
+                {
+                    if (PcbPages != null) return PcbPages.Count;
+                    if (NameplatePages != null) return NameplatePages.Count;
+                    return 0;
+                }
+            }
         }
 
         private static string DictStr(Dictionary<string, object> d, string key, string defVal = "")
@@ -3032,7 +3056,7 @@ namespace PCBBarcodePrint
             return defVal;
         }
 
-        private static ZplPcb3x3Payload TryExtractPcb3x3Payload(string htmlPath)
+        private static ZplTemplatePayload TryExtractZplPayload(string htmlPath)
         {
             try
             {
@@ -3053,54 +3077,106 @@ namespace PCBBarcodePrint
                 if (root == null) return null;
 
                 string tpl = DictStr(root, "template");
-                if (!string.Equals(tpl, "pcb_3x3", StringComparison.Ordinal)) return null;
-
                 object pagesObj;
                 if (!root.TryGetValue("pages", out pagesObj)) return null;
                 List<object> rawPages = pagesObj as List<object>;
                 if (rawPages == null || rawPages.Count == 0) return null;
 
-                List<List<ZplPcbCell>> pages = new List<List<ZplPcbCell>>(rawPages.Count);
-                for (int p = 0; p < rawPages.Count; p++)
+                if (string.Equals(tpl, "pcb_3x3", StringComparison.Ordinal))
                 {
-                    List<object> rawCells = rawPages[p] as List<object>;
-                    if (rawCells == null) return null;
-                    List<ZplPcbCell> cells = new List<ZplPcbCell>(9);
-                    for (int c = 0; c < rawCells.Count && c < 9; c++)
+                    List<List<ZplPcbCell>> pages = new List<List<ZplPcbCell>>(rawPages.Count);
+                    for (int p = 0; p < rawPages.Count; p++)
                     {
-                        Dictionary<string, object> cellObj = rawCells[c] as Dictionary<string, object>;
-                        if (cellObj == null || DictBool(cellObj, "empty"))
+                        List<object> rawCells = rawPages[p] as List<object>;
+                        if (rawCells == null) return null;
+                        List<ZplPcbCell> cells = new List<ZplPcbCell>(9);
+                        for (int c = 0; c < rawCells.Count && c < 9; c++)
                         {
-                            cells.Add(new ZplPcbCell { Empty = true });
-                            continue;
+                            Dictionary<string, object> cellObj = rawCells[c] as Dictionary<string, object>;
+                            if (cellObj == null || DictBool(cellObj, "empty"))
+                            {
+                                cells.Add(new ZplPcbCell { Empty = true });
+                                continue;
+                            }
+                            cells.Add(new ZplPcbCell
+                            {
+                                Empty = false,
+                                NoBarcode = DictBool(cellObj, "noBarcode"),
+                                IsEv = DictBool(cellObj, "isEv"),
+                                Barcode = DictStr(cellObj, "barcode"),
+                                Code = DictStr(cellObj, "code"),
+                                Batch = DictStr(cellObj, "batch"),
+                                Custom = DictStr(cellObj, "custom")
+                            });
                         }
-                        cells.Add(new ZplPcbCell
-                        {
-                            Empty = false,
-                            NoBarcode = DictBool(cellObj, "noBarcode"),
-                            IsEv = DictBool(cellObj, "isEv"),
-                            Barcode = DictStr(cellObj, "barcode"),
-                            Code = DictStr(cellObj, "code"),
-                            Batch = DictStr(cellObj, "batch"),
-                            Custom = DictStr(cellObj, "custom")
-                        });
+                        pages.Add(cells);
                     }
-                    pages.Add(cells);
+
+                    double wMm = DictDouble(root, "widthMm", 79.95);
+                    double hMm = DictDouble(root, "heightMm", 34.03);
+                    if (wMm <= 0) wMm = 79.95;
+                    if (hMm <= 0) hMm = 34.03;
+
+                    return new ZplTemplatePayload
+                    {
+                        Template = tpl,
+                        Rotate180 = DictBool(root, "rotate180"),
+                        WidthMm = wMm,
+                        HeightMm = hMm,
+                        PcbPages = pages
+                    };
                 }
 
-                double wMm = DictDouble(root, "widthMm", 79.95);
-                double hMm = DictDouble(root, "heightMm", 34.03);
-                if (wMm <= 0) wMm = 79.95;
-                if (hMm <= 0) hMm = 34.03;
-
-                return new ZplPcb3x3Payload
+                if (string.Equals(tpl, "nameplate_1x2", StringComparison.Ordinal))
                 {
-                    Template = tpl,
-                    Rotate180 = DictBool(root, "rotate180"),
-                    WidthMm = wMm,
-                    HeightMm = hMm,
-                    Pages = pages
-                };
+                    List<List<ZplNameplateCell>> npPages = new List<List<ZplNameplateCell>>(rawPages.Count);
+                    for (int p = 0; p < rawPages.Count; p++)
+                    {
+                        List<object> rawCells = rawPages[p] as List<object>;
+                        if (rawCells == null) return null;
+                        List<ZplNameplateCell> cells = new List<ZplNameplateCell>(2);
+                        for (int c = 0; c < rawCells.Count && c < 2; c++)
+                        {
+                            Dictionary<string, object> cellObj = rawCells[c] as Dictionary<string, object>;
+                            if (cellObj == null || DictBool(cellObj, "empty"))
+                            {
+                                cells.Add(new ZplNameplateCell { Empty = true });
+                                continue;
+                            }
+                            string prodAlign = DictStr(cellObj, "prodAlign", "L");
+                            if (!string.Equals(prodAlign, "C", StringComparison.Ordinal)) prodAlign = "L";
+                            cells.Add(new ZplNameplateCell
+                            {
+                                Empty = false,
+                                NoBarcode = DictBool(cellObj, "noBarcode"),
+                                NoQr = DictBool(cellObj, "noQr"),
+                                Barcode = DictStr(cellObj, "barcode"),
+                                Serial = DictStr(cellObj, "serial"),
+                                Prod = DictStr(cellObj, "prod"),
+                                ProdAlign = prodAlign,
+                                Qr = DictStr(cellObj, "qr"),
+                                QrLabel = DictStr(cellObj, "qrLabel")
+                            });
+                        }
+                        npPages.Add(cells);
+                    }
+
+                    double wMm = DictDouble(root, "widthMm", 97.97);
+                    double hMm = DictDouble(root, "heightMm", 16.02);
+                    if (wMm <= 0) wMm = 97.97;
+                    if (hMm <= 0) hMm = 16.02;
+
+                    return new ZplTemplatePayload
+                    {
+                        Template = tpl,
+                        Rotate180 = DictBool(root, "rotate180"),
+                        WidthMm = wMm,
+                        HeightMm = hMm,
+                        NameplatePages = npPages
+                    };
+                }
+
+                return null;
             }
             catch
             {
@@ -3253,7 +3329,21 @@ namespace PCBBarcodePrint
             return "^FH\\^FD" + sb.ToString() + "^FS";
         }
 
-        private static string BuildPcb3x3Zpl(ZplPcb3x3Payload payload, int copies, double dpi)
+        private static string FormatZplQrFd(string value)
+        {
+            string body = FormatZplFd(value ?? "", false);
+            if (body.StartsWith("^FH\\^FD", StringComparison.Ordinal))
+            {
+                return "^FH\\^FDMA," + body.Substring(7);
+            }
+            if (body.StartsWith("^FD", StringComparison.Ordinal))
+            {
+                return "^FDMA," + body.Substring(3);
+            }
+            return "^FDMA,^FS";
+        }
+
+        private static string BuildPcb3x3Zpl(ZplTemplatePayload payload, int copies, double dpi)
         {
             double scale = dpi / 203.2;
             int pw = Math.Max(100, (int)Math.Round(payload.WidthMm * dpi / 25.4));
@@ -3261,19 +3351,19 @@ namespace PCBBarcodePrint
             int colW = pw / 3;
             int rowH = ll / 3;
             int defaultByW = Math.Max(2, (int)Math.Round(2.0 * scale));
-            int maxBcWidth = colW - Math.Max(6, (int)Math.Round(10.0 * scale));
-            int bcH = Math.Max(20, (int)Math.Round(46.0 * scale));
-            int rowTopPad = Math.Max(1, (int)Math.Round(4.0 * scale));
+            int maxBcWidth = colW - Math.Max(20, (int)Math.Round(28.0 * scale));
+            int bcH = Math.Max(20, (int)Math.Round(38.0 * scale));
+            int rowTopPad = Math.Max(2, (int)Math.Round(6.0 * scale));
             int gapAfterBc = Math.Max(2, (int)Math.Round(4.0 * scale));
-            int gapAfterCode = Math.Max(2, (int)Math.Round(18.0 * scale));
+            int gapAfterCode = Math.Max(2, (int)Math.Round(19.0 * scale));
             string orientCmd = payload.Rotate180 ? "^POI" : "^PON";
 
-            StringBuilder zpl = new StringBuilder(payload.Pages.Count * copies * 1500);
+            StringBuilder zpl = new StringBuilder(payload.PcbPages.Count * copies * 1500);
             for (int c = 0; c < copies; c++)
             {
-                for (int p = 0; p < payload.Pages.Count; p++)
+                for (int p = 0; p < payload.PcbPages.Count; p++)
                 {
-                    List<ZplPcbCell> cells = payload.Pages[p];
+                    List<ZplPcbCell> cells = payload.PcbPages[p];
                     zpl.Append("^XA\n^CI28\n^LH0,0\n^PW").Append(pw).Append("\n^LL").Append(ll).Append('\n').Append(orientCmd).Append('\n');
 
                     for (int idx = 0; idx < cells.Count && idx < 9; idx++)
@@ -3295,7 +3385,8 @@ namespace PCBBarcodePrint
                                 byW--;
                             }
                             int bcW = modules * byW;
-                            int bcX = colX + Math.Max(2, (colW - bcW) / 2);
+                            int minSideQuiet = Math.Max(12, (int)Math.Round(14.0 * scale));
+                            int bcX = colX + Math.Max(minSideQuiet, (colW - bcW) / 2);
                             int bcY = rowY + rowTopPad;
 
                             zpl.Append("^BY").Append(byW).Append(",2.0,").Append(bcH)
@@ -3334,8 +3425,8 @@ namespace PCBBarcodePrint
                             }
                             else if (!string.IsNullOrEmpty(cell.Code))
                             {
-                                int codeH = Math.Max(10, (int)Math.Round(16.0 * scale));
-                                int codeW = Math.Max(9, (int)Math.Round(15.0 * scale));
+                                int codeH = Math.Max(10, (int)Math.Round(17.0 * scale));
+                                int codeW = Math.Max(9, (int)Math.Round(16.0 * scale));
                                 zpl.Append("^FO").Append(colX).Append(',').Append(codeY)
                                    .Append("^A0N,").Append(codeH).Append(',').Append(codeW)
                                    .Append("^FB").Append(colW).Append(",1,0,C")
@@ -3378,6 +3469,189 @@ namespace PCBBarcodePrint
                 }
             }
             return zpl.ToString();
+        }
+
+        private static string BuildNameplate1x2Zpl(ZplTemplatePayload payload, int copies, double dpi)
+        {
+            double scale = dpi / 203.2;
+            int pw = Math.Max(200, (int)Math.Round(payload.WidthMm * dpi / 25.4));
+            int ll = Math.Max(40, (int)Math.Round(payload.HeightMm * dpi / 25.4));
+            int stickerW = Math.Max(120, (int)Math.Round(45.05 * dpi / 25.4));
+            int leftX = Math.Max(4, (int)Math.Round(12.0 * scale));
+            int rightX = Math.Min(Math.Max(leftX + stickerW, pw - stickerW), (int)Math.Round(420.0 * scale));
+            int rowY = Math.Max(0, (int)Math.Round(2.0 * scale));
+            int defaultByW = Math.Max(2, (int)Math.Round(2.0 * scale));
+            string orientCmd = payload.Rotate180 ? "^POI" : "^PON";
+
+            StringBuilder zpl = new StringBuilder(payload.NameplatePages.Count * copies * 900);
+            for (int c = 0; c < copies; c++)
+            {
+                for (int p = 0; p < payload.NameplatePages.Count; p++)
+                {
+                    List<ZplNameplateCell> cells = payload.NameplatePages[p];
+                    zpl.Append("^XA\n^CI28\n^LH0,0\n^PW").Append(pw).Append("\n^LL").Append(ll).Append('\n').Append(orientCmd).Append('\n');
+
+                    for (int idx = 0; idx < cells.Count && idx < 2; idx++)
+                    {
+                        ZplNameplateCell cell = cells[idx];
+                        if (cell == null || cell.Empty) continue;
+
+                        int colX = (idx == 0) ? leftX : rightX;
+                        bool hasBarcode = !cell.NoBarcode && !string.IsNullOrEmpty(cell.Barcode);
+                        bool hasQr = !cell.NoQr && !string.IsNullOrEmpty(cell.Qr);
+
+                        int qrAreaW = hasQr ? Math.Max(60, (int)Math.Round(102.0 * scale)) : 0;
+                        int qrAreaX = colX + stickerW - qrAreaW - Math.Max(2, (int)Math.Round(4.0 * scale));
+
+                        int bcWrapX = colX + Math.Max(2, (int)Math.Round(4.0 * scale));
+                        int bcWrapW = hasQr
+                            ? Math.Max(100, qrAreaX - bcWrapX - Math.Max(4, (int)Math.Round(6.0 * scale)))
+                            : Math.Max(120, stickerW - Math.Max(8, (int)Math.Round(12.0 * scale)));
+
+                        if (hasBarcode)
+                        {
+                            int prodH = Math.Max(9, (int)Math.Round(14.0 * scale));
+                            int prodW = Math.Max(8, (int)Math.Round(12.0 * scale));
+                            int prodY = rowY + Math.Max(1, (int)Math.Round(2.0 * scale));
+                            string prodAlign = string.Equals(cell.ProdAlign, "C", StringComparison.Ordinal) ? "C" : "L";
+
+                            if (!string.IsNullOrEmpty(cell.Prod))
+                            {
+                                zpl.Append("^FO").Append(bcWrapX).Append(',').Append(prodY)
+                                   .Append("^A0N,").Append(prodH).Append(',').Append(prodW)
+                                   .Append("^FB").Append(bcWrapW).Append(",1,0,").Append(prodAlign)
+                                   .Append(FormatZplFd(cell.Prod, false)).Append('\n');
+                            }
+
+                            int bcH = Math.Max(20, (int)Math.Round(42.0 * scale));
+                            int bcY = prodY + prodH + Math.Max(2, (int)Math.Round(3.0 * scale));
+                            int maxBcWidth = bcWrapW - Math.Max(12, (int)Math.Round(16.0 * scale));
+                            int modules = EstimateCode128Modules(cell.Barcode);
+                            int byW = defaultByW;
+                            while (byW > 1 && (modules * byW) > maxBcWidth)
+                            {
+                                byW--;
+                            }
+                            int bcW = modules * byW;
+                            int minQuiet = Math.Max(6, (int)Math.Round(8.0 * scale));
+                            int bcX = bcWrapX + Math.Max(minQuiet, (bcWrapW - bcW) / 2);
+
+                            zpl.Append("^BY").Append(byW).Append(",2.0,").Append(bcH)
+                               .Append("^FO").Append(bcX).Append(',').Append(bcY)
+                               .Append("^BCN,").Append(bcH).Append(",N,N,N,A")
+                               .Append(FormatZplFd(cell.Barcode, true)).Append('\n');
+
+                            if (!string.IsNullOrEmpty(cell.Serial))
+                            {
+                                int serialY = bcY + bcH + Math.Max(3, (int)Math.Round(5.0 * scale));
+                                int serialH = Math.Max(14, (int)Math.Round(24.0 * scale));
+                                int baseSerialW = Math.Max(12, (int)Math.Round(20.0 * scale));
+                                int serialW = cell.Serial.Length > 15
+                                    ? Math.Max(8, (int)Math.Round(baseSerialW * (15.0 / cell.Serial.Length)))
+                                    : baseSerialW;
+
+                                zpl.Append("^FO").Append(bcWrapX).Append(',').Append(serialY)
+                                   .Append("^A0N,").Append(serialH).Append(',').Append(serialW)
+                                   .Append("^FB").Append(bcWrapW).Append(",1,0,C")
+                                   .Append(FormatZplFd(cell.Serial, false)).Append('\n');
+                            }
+                        }
+                        else
+                        {
+                            int serialH = hasQr
+                                ? Math.Max(16, (int)Math.Round(28.0 * scale))
+                                : Math.Max(18, (int)Math.Round(32.0 * scale));
+                            int baseSerialW = hasQr
+                                ? Math.Max(12, (int)Math.Round(22.0 * scale))
+                                : Math.Max(14, (int)Math.Round(26.0 * scale));
+                            int serialW = (!string.IsNullOrEmpty(cell.Serial) && cell.Serial.Length > 15)
+                                ? Math.Max(8, (int)Math.Round(baseSerialW * (15.0 / cell.Serial.Length)))
+                                : baseSerialW;
+                            int prodH = Math.Max(10, (int)Math.Round(16.0 * scale));
+                            int prodW = Math.Max(9, (int)Math.Round(14.0 * scale));
+
+                            if (hasQr)
+                            {
+                                int prodY = rowY + Math.Max(12, (int)Math.Round(24.0 * scale));
+                                int serialY = prodY + prodH + Math.Max(4, (int)Math.Round(8.0 * scale));
+                                if (!string.IsNullOrEmpty(cell.Prod))
+                                {
+                                    zpl.Append("^FO").Append(bcWrapX).Append(',').Append(prodY)
+                                       .Append("^A0N,").Append(prodH).Append(',').Append(prodW)
+                                       .Append("^FB").Append(bcWrapW).Append(",1,0,C")
+                                       .Append(FormatZplFd(cell.Prod, false)).Append('\n');
+                                }
+                                if (!string.IsNullOrEmpty(cell.Serial))
+                                {
+                                    zpl.Append("^FO").Append(bcWrapX).Append(',').Append(serialY)
+                                       .Append("^A0N,").Append(serialH).Append(',').Append(serialW)
+                                       .Append("^FB").Append(bcWrapW).Append(",1,0,C")
+                                       .Append(FormatZplFd(cell.Serial, false)).Append('\n');
+                                }
+                            }
+                            else
+                            {
+                                int serialY = rowY + Math.Max(10, (int)Math.Round(22.0 * scale));
+                                int prodY = serialY + serialH + Math.Max(4, (int)Math.Round(8.0 * scale));
+                                if (!string.IsNullOrEmpty(cell.Serial))
+                                {
+                                    zpl.Append("^FO").Append(bcWrapX).Append(',').Append(serialY)
+                                       .Append("^A0N,").Append(serialH).Append(',').Append(serialW)
+                                       .Append("^FB").Append(bcWrapW).Append(",1,0,C")
+                                       .Append(FormatZplFd(cell.Serial, false)).Append('\n');
+                                }
+                                if (!string.IsNullOrEmpty(cell.Prod))
+                                {
+                                    zpl.Append("^FO").Append(bcWrapX).Append(',').Append(prodY)
+                                       .Append("^A0N,").Append(prodH).Append(',').Append(prodW)
+                                       .Append("^FB").Append(bcWrapW).Append(",1,0,C")
+                                       .Append(FormatZplFd(cell.Prod, false)).Append('\n');
+                                }
+                            }
+                        }
+
+                        if (hasQr)
+                        {
+                            int qrLblH = Math.Max(8, (int)Math.Round(13.0 * scale));
+                            int qrLblW = Math.Max(7, (int)Math.Round(10.0 * scale));
+                            int qrLblY = rowY + Math.Max(1, (int)Math.Round(2.0 * scale));
+                            int qrLblPad = Math.Max(6, (int)Math.Round(10.0 * scale));
+
+                            if (!string.IsNullOrEmpty(cell.QrLabel))
+                            {
+                                zpl.Append("^FO").Append(qrAreaX - qrLblPad).Append(',').Append(qrLblY)
+                                   .Append("^A0N,").Append(qrLblH).Append(',').Append(qrLblW)
+                                   .Append("^FB").Append(qrAreaW + qrLblPad).Append(",1,0,R")
+                                   .Append(FormatZplFd(cell.QrLabel, false)).Append('\n');
+                            }
+
+                            int mag = Math.Max(2, Math.Min(6, (int)Math.Round(3.0 * scale)));
+                            if (cell.Qr.Length > 60 && mag > 2) mag--;
+                            int estQrModules = cell.Qr.Length > 35 ? 29 : 25;
+                            int qrEstSize = estQrModules * mag;
+                            int qrX = colX + stickerW - qrEstSize - Math.Max(4, (int)Math.Round(6.0 * scale));
+                            int qrY = rowY + Math.Max(12, (int)Math.Round(16.0 * scale));
+
+                            zpl.Append("^FO").Append(qrX).Append(',').Append(qrY)
+                               .Append("^BQN,2,").Append(mag)
+                               .Append(FormatZplQrFd(cell.Qr)).Append('\n');
+                        }
+                    }
+
+                    zpl.Append("^XZ\n");
+                }
+            }
+            return zpl.ToString();
+        }
+
+        private static string BuildZplFromPayload(ZplTemplatePayload payload, int copies, double dpi)
+        {
+            if (payload == null) return "";
+            if (string.Equals(payload.Template, "nameplate_1x2", StringComparison.Ordinal))
+            {
+                return BuildNameplate1x2Zpl(payload, copies, dpi);
+            }
+            return BuildPcb3x3Zpl(payload, copies, dpi);
         }
 
         private static void SendRawZplDocument(string printerName, byte[] zplBytes)
@@ -3604,18 +3878,18 @@ namespace PCBBarcodePrint
 
             try
             {
-                // OPTION A (Native ZPL RAW Mode untuk printer Zebra pada layout PCB/EV 3x3)
+                // OPTION A (Native ZPL RAW Mode untuk printer Zebra pada layout PCB/EV 3x3 & Nameplate 1x2)
                 if ((inputPath.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ||
                      inputPath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)) &&
                     !dryRun && string.IsNullOrEmpty(outputFile))
                 {
-                    ZplPcb3x3Payload zplPayload = TryExtractPcb3x3Payload(inputPath);
-                    if (zplPayload != null && (zplPreview || IsZebraTargetPrinter(printerName)))
+                    ZplTemplatePayload zplPayload = TryExtractZplPayload(inputPath);
+                    if (zplPayload != null && zplPayload.PageCount > 0 && (zplPreview || IsZebraTargetPrinter(printerName)))
                     {
                         double zebraDpi = zplPreview
                             ? ((fallbackDpi >= 150 && fallbackDpi <= 400) ? fallbackDpi : 203.2)
                             : QueryZebraPrinterDpi(printerName, zplPayload.WidthMm, zplPayload.HeightMm);
-                        string zplText = BuildPcb3x3Zpl(zplPayload, copies, zebraDpi);
+                        string zplText = BuildZplFromPayload(zplPayload, copies, zebraDpi);
 
                         if (zplPreview)
                         {
@@ -3631,7 +3905,7 @@ namespace PCBBarcodePrint
                             return 0;
                         }
 
-                        int totalZplPages = zplPayload.Pages.Count * copies;
+                        int totalZplPages = zplPayload.PageCount * copies;
                         SendRawZplDocument(printerName, Encoding.UTF8.GetBytes(zplText));
 
                         // Cek cepat pasca-EndDocPrinter (sama persis dengan jalur GDI agar safety watchdog tetap aktif)

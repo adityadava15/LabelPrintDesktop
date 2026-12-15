@@ -632,23 +632,10 @@
       });
     }
 
-    var btnQuickFull = document.getElementById("btnEvQuickFullBatch");
-    if (btnQuickFull) {
-      btnQuickFull.addEventListener("click", function () {
-        if (allNumbers.length === 0) return;
-        startInput.value = allNumbers[0];
-        endInput.value = allNumbers[allNumbers.length - 1];
-        qtyInput.max = String(allNumbers.length);
-        qtyInput.value = String(allNumbers.length);
-        updateEstimate(allNumbers.length);
-        notifyRangeChange(allNumbers);
-      });
-    }
-
     [
-      { id: "btnEvQuick12", qty: 12 },
-      { id: "btnEvQuick9", qty: 9 },
-      { id: "btnEvQuick18", qty: 18 }
+      { id: "btnEvQuickHalfSet", qty: 20 },
+      { id: "btnEvQuickSet", qty: 40 },
+      { id: "btnEvQuick2Set", qty: 80 }
     ].forEach(function (cfg) {
       var btn = document.getElementById(cfg.id);
       if (!btn) return;

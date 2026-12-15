@@ -607,87 +607,179 @@
 
     var wMm = parseFloat(sizeMatch[1]);
     var hMm = parseFloat(sizeMatch[2]);
-    if (Math.abs(wMm - 79.95) > 1.2 || Math.abs(hMm - 34.03) > 1.2) {
-      return null;
-    }
 
-    var pages = [];
-    for (var i = 0; i < activeIndices.length; i++) {
-      var sheetIdx = activeIndices[i];
-      var paperEl = papers[sheetIdx];
-      if (!paperEl) return null;
-      if (paperEl.querySelector(".sticker, .ev-sn-sticker, .np-qr, .mch-qr-box, img")) {
-        return null;
+    if (Math.abs(wMm - 79.95) <= 1.2 && Math.abs(hMm - 34.03) <= 1.2) {
+      var pages = [];
+      for (var i = 0; i < activeIndices.length; i++) {
+        var sheetIdx = activeIndices[i];
+        var paperEl = papers[sheetIdx];
+        if (!paperEl) return null;
+        if (paperEl.querySelector(".sticker, .ev-sn-sticker, .np-qr, .mch-qr-box, img")) {
+          return null;
+        }
+
+        var pageEl = paperEl.querySelector(".page");
+        var tableEl = pageEl ? pageEl.querySelector("table") : null;
+        if (!tableEl) return null;
+
+        var rows = tableEl.querySelectorAll("tr");
+        if (rows.length === 0 || rows.length > 3) return null;
+
+        var cells = [];
+        for (var r = 0; r < rows.length; r++) {
+          var tds = rows[r].querySelectorAll("td");
+          if (tds.length > 3) return null;
+          for (var c = 0; c < 3; c++) {
+            var td = tds[c];
+            if (!td || !td.classList.contains("label")) {
+              cells.push({ empty: true });
+              continue;
+            }
+
+            var hasDirectSvg = false;
+            for (var ch = 0; ch < td.children.length; ch++) {
+              if (td.children[ch].tagName && td.children[ch].tagName.toLowerCase() === "svg") {
+                hasDirectSvg = true;
+                break;
+              }
+            }
+            var noBarcode = td.classList.contains("no-barcode") || !hasDirectSvg;
+            var isEv = !!td.querySelector(".ev-pcb-code-line");
+            var code = "";
+            var batch = "";
+            var custom = "";
+
+            if (isEv) {
+              code = extractHdTextValue(td.querySelector(".ev-pcb-code-text"));
+              batch = extractHdTextValue(td.querySelector(".ev-pcb-batch-text"));
+              custom = extractHdTextValue(td.querySelector(".ev-pcb-custom-text, .pcb-custom-text"));
+            } else {
+              code = extractHdTextValue(td.querySelector(".pcb-code-text"));
+              custom = extractHdTextValue(td.querySelector(".pcb-custom-text"));
+            }
+
+            if (!noBarcode && !code) {
+              return null;
+            }
+
+            cells.push({
+              empty: false,
+              noBarcode: noBarcode,
+              isEv: isEv,
+              barcode: noBarcode ? "" : code,
+              code: code,
+              batch: batch,
+              custom: custom
+            });
+          }
+        }
+        while (cells.length < 9) {
+          cells.push({ empty: true });
+        }
+        pages.push(cells);
       }
 
-      var pageEl = paperEl.querySelector(".page");
-      var tableEl = pageEl ? pageEl.querySelector("table") : null;
-      if (!tableEl) return null;
+      return {
+        template: "pcb_3x3",
+        rotate180: !!isRotate180,
+        widthMm: wMm,
+        heightMm: hMm,
+        pages: pages
+      };
+    }
 
-      var rows = tableEl.querySelectorAll("tr");
-      if (rows.length === 0 || rows.length > 3) return null;
+    if (Math.abs(wMm - 97.97) <= 1.2 && Math.abs(hMm - 16.02) <= 1.2) {
+      var npPages = [];
+      for (var p = 0; p < activeIndices.length; p++) {
+        var npSheetIdx = activeIndices[p];
+        var npPaperEl = papers[npSheetIdx];
+        if (!npPaperEl) return null;
 
-      var cells = [];
-      for (var r = 0; r < rows.length; r++) {
-        var tds = rows[r].querySelectorAll("td");
-        if (tds.length > 3) return null;
-        for (var c = 0; c < 3; c++) {
-          var td = tds[c];
-          if (!td || !td.classList.contains("label")) {
-            cells.push({ empty: true });
+        var sheetEl = npPaperEl.querySelector(".print-page .sheet, .sheet");
+        if (!sheetEl || sheetEl.querySelector(".km-group, .km-sublabel")) {
+          return null;
+        }
+
+        var stickers = sheetEl.querySelectorAll(".sticker");
+        if (stickers.length === 0 || stickers.length > 2) {
+          return null;
+        }
+
+        var npCells = [];
+        for (var s = 0; s < 2; s++) {
+          var st = stickers[s];
+          if (!st || !st.querySelector(".sticker-layout")) {
+            npCells.push({ empty: true });
             continue;
           }
 
-          var hasDirectSvg = false;
-          for (var ch = 0; ch < td.children.length; ch++) {
-            if (td.children[ch].tagName && td.children[ch].tagName.toLowerCase() === "svg") {
-              hasDirectSvg = true;
-              break;
+          var bcWrap = st.querySelector(".barcode-wrap");
+          var bcSvg = null;
+          if (bcWrap) {
+            for (var bch = 0; bch < bcWrap.children.length; bch++) {
+              if (bcWrap.children[bch].tagName && bcWrap.children[bch].tagName.toLowerCase() === "svg") {
+                bcSvg = bcWrap.children[bch];
+                break;
+              }
             }
           }
-          var noBarcode = td.classList.contains("no-barcode") || !hasDirectSvg;
-          var isEv = !!td.querySelector(".ev-pcb-code-line");
-          var code = "";
-          var batch = "";
-          var custom = "";
 
-          if (isEv) {
-            code = extractHdTextValue(td.querySelector(".ev-pcb-code-text"));
-            batch = extractHdTextValue(td.querySelector(".ev-pcb-batch-text"));
-            custom = extractHdTextValue(td.querySelector(".ev-pcb-custom-text, .pcb-custom-text"));
-          } else {
-            code = extractHdTextValue(td.querySelector(".pcb-code-text"));
-            custom = extractHdTextValue(td.querySelector(".pcb-custom-text"));
+          var serialEl = st.querySelector(".serial");
+          var spanEls = serialEl ? serialEl.querySelectorAll("span") : [];
+          var serialParts = [];
+          for (var sp = 0; sp < spanEls.length; sp++) {
+            var spTxt = String(spanEls[sp].textContent || "").trim();
+            if (spTxt) serialParts.push(spTxt);
           }
+          var serialDisplay = serialParts.length > 0
+            ? serialParts.join(" ")
+            : String(serialEl ? serialEl.textContent : "").trim();
+          var serialCompact = serialParts.length > 0
+            ? serialParts.join("")
+            : serialDisplay;
 
-          if (!noBarcode && !code) {
+          var bcValue = bcSvg ? String(bcSvg.getAttribute("data-barcode-value") || "").trim() : "";
+          if (!bcValue) bcValue = serialCompact;
+
+          var npNoBarcode = st.classList.contains("no-barcode") || !bcSvg;
+          if (!npNoBarcode && !bcValue) {
             return null;
           }
 
-          cells.push({
+          var prodEl = st.querySelector(".prod-line");
+          var prodText = extractHdTextValue(prodEl);
+          var prodAlign = (prodEl && String(prodEl.getAttribute("data-align") || "").toLowerCase() === "center") ? "C" : "L";
+
+          var qrEl = st.querySelector(".np-qr[data-qr]");
+          var qrData = qrEl ? String(qrEl.getAttribute("data-qr") || "").trim() : "";
+          var noQr = st.classList.contains("no-qr") || !qrData;
+          var qrLabel = !noQr ? extractHdTextValue(st.querySelector(".qr-label")) : "";
+
+          npCells.push({
             empty: false,
-            noBarcode: noBarcode,
-            isEv: isEv,
-            barcode: noBarcode ? "" : code,
-            code: code,
-            batch: batch,
-            custom: custom
+            noBarcode: npNoBarcode,
+            noQr: noQr,
+            barcode: npNoBarcode ? "" : bcValue,
+            serial: serialDisplay,
+            prod: prodText,
+            prodAlign: prodAlign,
+            qr: noQr ? "" : qrData,
+            qrLabel: qrLabel
           });
         }
+        npPages.push(npCells);
       }
-      while (cells.length < 9) {
-        cells.push({ empty: true });
-      }
-      pages.push(cells);
+
+      return {
+        template: "nameplate_1x2",
+        rotate180: !!isRotate180,
+        widthMm: wMm,
+        heightMm: hMm,
+        pages: npPages
+      };
     }
 
-    return {
-      template: "pcb_3x3",
-      rotate180: !!isRotate180,
-      widthMm: wMm,
-      heightMm: hMm,
-      pages: pages
-    };
+    return null;
   }
 
   var AppPrinter = {

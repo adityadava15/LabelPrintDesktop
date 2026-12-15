@@ -461,7 +461,7 @@ w.document.write(`
   }
   .label svg {
     width: 23.27mm;
-    height: 6.96mm;
+    height: 5.96mm;
     margin-bottom: 0px;
     shape-rendering: crispEdges;
     overflow: visible;
@@ -471,7 +471,7 @@ w.document.write(`
 	    height: 9px;
     margin-top: calc(-3.4px - 0.2mm);
     font-family: Calibri, Arial, sans-serif;
-    font-size: 5.6pt;
+    font-size: 6pt;
     font-weight: 400;
 	    letter-spacing: 0.01em;
 	    display: block;
@@ -512,7 +512,7 @@ w.document.write(`
 	    margin-top: -0.4px;
 	    font-family: Calibri, Arial, sans-serif;
 	    font-size: 6.8px;
-	    font-weight: 400;
+	    font-weight: 800;
 	    letter-spacing: 0.01em;
 	    display: block;
 	  }
@@ -522,7 +522,7 @@ w.document.write(`
 		    margin-top: -0.4px;
 		    font-family: Calibri, Arial, sans-serif;
 		    font-size: 6.7px;
-		    font-weight: 480;
+		    font-weight: 800;
 		    letter-spacing: 0;
 		    display: block;
 		  }
@@ -595,7 +595,7 @@ w.document.write('<script>');
             }
         }
 ?>
-w.document.write('Array.prototype.forEach.call(document.querySelectorAll(\"svg[id^=\\\"code\\\"]\"), function(svg) { svg.setAttribute(\"shape-rendering\", \"crispEdges\"); svg.setAttribute(\"vector-effect\", \"non-scaling-stroke\"); });');
+w.document.write('Array.prototype.forEach.call(document.querySelectorAll("svg[id^=code]"), function(svg) { var vb = (svg.getAttribute("viewBox") || "").trim().split(/\\s+/); var vbW = parseFloat(vb[2]), vbH = parseFloat(vb[3]); if (isFinite(vbW) && vbW > 0 && isFinite(vbH) && vbH > 0) { var beforeMm = Math.min(6.96, 23.27 * (vbH / vbW)); var targetMm = Math.max(2.0, beforeMm - 1.0); var newH = targetMm * vbW / 23.27; var sy = newH / vbH; Array.prototype.forEach.call(svg.querySelectorAll("rect"), function(r) { var rh = parseFloat(r.getAttribute("height")); if (isFinite(rh)) r.setAttribute("height", (rh * sy).toFixed(3)); }); svg.setAttribute("height", newH.toFixed(3) + "px"); svg.setAttribute("viewBox", "0 0 " + vbW + " " + newH.toFixed(3)); } svg.setAttribute("shape-rendering", "crispEdges"); svg.setAttribute("vector-effect", "non-scaling-stroke"); });');
 w.document.write('if (window.OfflineTextRenderer && typeof window.OfflineTextRenderer.renderAll === "function") { window.OfflineTextRenderer.renderAll(document, ".hd-text[data-text]"); } else if (window.opener && window.opener.OfflineTextRenderer && typeof window.opener.OfflineTextRenderer.renderAll === "function") { window.opener.OfflineTextRenderer.renderAll(document, ".hd-text[data-text]"); }');
 w.document.write('<\/script>');
 w.document.write('</body></html>');
@@ -942,7 +942,7 @@ for ($idx = 0; $idx < 2; $idx++):
                 '<div class="sticker-layout">' .
                     '<div class="barcode-wrap">' .
                         buildHdTextPlaceholder('prod-line', 'Produksi : ' . $productionLabel) .
-                        '<svg id="' . $svgId . '"></svg>' .
+                        '<svg id="' . $svgId . '" data-barcode-value="' . htmlspecialchars($rawNumber, ENT_QUOTES, 'UTF-8') . '"></svg>' .
                         '<div class="serial">' . $serialHtml . '</div>' .
                     '</div>' .
                     '<div class="qr-wrap">' . buildHdTextPlaceholder('qr-label', 'Garansi 5 Tahun', 'right') . '<div class="qr"><svg class="np-qr" data-qr="' . htmlspecialchars($qrPayload, ENT_QUOTES) . '" aria-label="QR"></svg></div></div>' .
@@ -1996,6 +1996,10 @@ if ($menu === 'record') {
       overflow: visible;
     }
 
+    .custom-select.is-open {
+      z-index: 50;
+    }
+
     .custom-select select {
       position: absolute;
       inset: 0;
@@ -2053,6 +2057,7 @@ if ($menu === 'record') {
     }
 
     .custom-select-panel {
+      display: none;
       position: relative;
       width: 100%;
       margin-top: 8px;
@@ -2060,20 +2065,12 @@ if ($menu === 'record') {
       border: 1px solid var(--content-line-strong);
       border-radius: 16px;
       box-shadow: 0 18px 34px rgba(14, 34, 60, 0.16);
-      max-height: 0;
-      opacity: 0;
+      max-height: 320px;
       overflow: hidden;
-      transform: translateY(-12px) scaleY(0.94);
-      transform-origin: top;
-      pointer-events: none;
-      transition: max-height 0.56s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.42s ease, transform 0.56s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .custom-select.is-open .custom-select-panel {
-      max-height: 320px;
-      opacity: 1;
-      transform: translateY(0) scaleY(1);
-      pointer-events: auto;
+      display: block;
     }
 
     .custom-select-list {
@@ -2083,6 +2080,7 @@ if ($menu === 'record') {
     }
 
     .custom-select-option {
+      display: block;
       width: 100%;
       border: 0;
       background: transparent;
@@ -2091,6 +2089,9 @@ if ($menu === 'record') {
       text-align: left;
       border-radius: 10px;
       font-weight: 500;
+      opacity: 1;
+      visibility: visible;
+      cursor: pointer;
       transition: background-color 0.24s ease, transform 0.24s ease, color 0.24s ease;
       box-shadow: none;
     }
@@ -3081,12 +3082,9 @@ if ($menu === 'record') {
                         <?php if (!empty($unprintedCount) && $unprintedCount > 0): ?>
                           <button type="button" id="btnEvQuickAll" class="studio-btn" style="height: 26px; padding: 0 8px; font-size: 11px;">Cetak Sisa (<?= $unprintedCount ?>)</button>
                         <?php endif; ?>
-                        <?php if (empty($printedCount)): ?>
-                          <button type="button" id="btnEvQuickFullBatch" class="studio-btn" style="height: 26px; padding: 0 8px; font-size: 11px;">Semua (<?= $totalBatchCount ?? 0 ?>)</button>
-                        <?php endif; ?>
-                        <button type="button" id="btnEvQuick12" class="studio-btn" style="height: 26px; padding: 0 8px; font-size: 11px;">12 Pcs</button>
-                        <button type="button" id="btnEvQuick9" class="studio-btn" style="height: 26px; padding: 0 8px; font-size: 11px;">1 Lembar (9)</button>
-                        <button type="button" id="btnEvQuick18" class="studio-btn" style="height: 26px; padding: 0 8px; font-size: 11px;">2 Lembar (18)</button>
+                        <button type="button" id="btnEvQuickHalfSet" class="studio-btn" style="height: 26px; padding: 0 8px; font-size: 11px;">Setengah Set (20 Pcs)</button>
+                        <button type="button" id="btnEvQuickSet" class="studio-btn" style="height: 26px; padding: 0 8px; font-size: 11px;">1 Set (40 Pcs)</button>
+                        <button type="button" id="btnEvQuick2Set" class="studio-btn" style="height: 26px; padding: 0 8px; font-size: 11px;">2 Set (80 Pcs)</button>
                       </div>
                     </div>
                   </div>
@@ -3690,16 +3688,30 @@ if ($menu === 'record') {
               <label for="customGenerateBarcode" style="margin-bottom: 0; display: inline-block; cursor: pointer; font-weight:500;">Generate Barcode dari teks utama</label>
             </div>
 
-            <div style="display: grid; grid-template-columns: 1fr 120px; gap: 16px; margin-bottom: 20px;">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 16px;">
               <div>
-                <label for="customTextarea" style="display:block; margin-bottom:8px; font-weight:500;">Daftar Data Label (Satu baris per label)</label>
-                <textarea id="customTextarea" name="custom_data" placeholder="Format: Teks Utama | Subtitle (Optional) | QR Payload (Optional - Khusus Nameplate)&#10;&#10;Contoh:&#10;HXE3100001 | HXE310 26-06-2026 Batch 1&#10;HXE3100002 | HXE310 26-06-2026 Batch 1&#10;PLN0219000050202600001 | Produksi : 26 Juni 2026 | PLN0219000050202600001" style="width:100%; height:140px; border-radius:8px; padding:12px; border:1px solid var(--line-strong); font-family:monospace; font-size: 0.95rem; resize:vertical; background-color: var(--card);" oninput="updateCustomPreview()"></textarea>
+                <label for="customMainTextarea" style="display:block; margin-bottom:8px; font-weight:500;">Generate Barcode / Teks Utama</label>
+                <textarea id="customMainTextarea" name="custom_main_data" placeholder="Satu baris per label&#10;&#10;Contoh:&#10;HXE3100001&#10;HXE3100002&#10;PLN0219000050202600001" style="width:100%; height:140px; border-radius:8px; padding:12px; border:1px solid var(--line-strong); font-family:monospace; font-size: 0.95rem; resize:vertical; background-color: var(--card); color: var(--content-text); box-sizing: border-box;" oninput="updateCustomPreview()"></textarea>
+                <span style="display:block; font-size:11px; color:var(--content-muted); margin-top:6px; line-height:1.3;">Nomor barcode / teks utama (1 baris per label).</span>
               </div>
-              <div style="display: flex; flex-direction: column;">
+              <div>
+                <label for="customSubtitleTextarea" style="display:block; margin-bottom:8px; font-weight:500;">Subtitle <span style="font-weight:400; color:var(--content-muted);">(Opsional)</span></label>
+                <textarea id="customSubtitleTextarea" name="custom_subtitle_data" placeholder="Satu baris per label (atau 1 baris untuk semua)&#10;&#10;Contoh:&#10;HXE310 26-06-2026 Batch 1&#10;Produksi : 26 Juni 2026" style="width:100%; height:140px; border-radius:8px; padding:12px; border:1px solid var(--line-strong); font-family:monospace; font-size: 0.95rem; resize:vertical; background-color: var(--card); color: var(--content-text); box-sizing: border-box;" oninput="updateCustomPreview()"></textarea>
+                <span style="display:block; font-size:11px; color:var(--content-muted); margin-top:6px; line-height:1.3;">Teks bawah; jika diisi 1 baris, otomatis dipakai ke semua label.</span>
+              </div>
+              <div id="customQrFieldWrap">
+                <label for="customQrTextarea" style="display:block; margin-bottom:8px; font-weight:500;">QR Payload <span style="font-weight:400; color:var(--content-muted);">(Opsional - Nameplate)</span></label>
+                <textarea id="customQrTextarea" name="custom_qr_data" placeholder="Khusus Nameplate (1 baris per label)&#10;&#10;Contoh:&#10;PLN0219000050202600001" style="width:100%; height:140px; border-radius:8px; padding:12px; border:1px solid var(--line-strong); font-family:monospace; font-size: 0.95rem; resize:vertical; background-color: var(--card); color: var(--content-text); box-sizing: border-box;" oninput="updateCustomPreview()"></textarea>
+                <span style="display:block; font-size:11px; color:var(--content-muted); margin-top:6px; line-height:1.3;">Dipasangkan per baris untuk QR Code pada layout Nameplate.</span>
+              </div>
+            </div>
+
+            <div style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 20px;">
+              <div style="width: 140px;">
                 <label for="customCopyCount" style="display:block; margin-bottom:8px; font-weight:500;">Jumlah Copy</label>
                 <input type="number" id="customCopyCount" name="copy_count" value="1" min="1" oninput="updateCopyCountConstraint()" style="width:100%; border:1px solid var(--line-strong); border-radius:6px; padding:8px 12px; background:var(--content-panel-soft); color:var(--content-text); font-size:1.1rem; box-sizing:border-box; height: 42px; font-weight: bold; text-align: center;">
-                <span id="customCopyHelp" style="display:block; font-size:11px; color:var(--content-muted); margin-top:6px; line-height:1.3;"></span>
               </div>
+              <span id="customCopyHelp" style="display:block; font-size:12px; color:var(--content-muted); padding-bottom: 10px; line-height:1.3;"></span>
             </div>
 
             <button class="primary" type="button" id="customPrintBtn">Print Label Kustom</button>
@@ -4226,6 +4238,10 @@ if ($menu === 'record') {
               closeAllCustomSelects(wrapper);
               wrapper.classList.toggle("is-open", willOpen);
               button.setAttribute("aria-expanded", willOpen ? "true" : "false");
+              if (willOpen) {
+                void list.offsetHeight;
+                list.scrollTop = list.scrollTop;
+              }
             });
 
             wrapper.addEventListener("keydown", function (event) {
@@ -4294,22 +4310,43 @@ if ($menu === 'record') {
   </div>
 
   <script>
-    function parseCustomData(textareaValue) {
-      var lines = String(textareaValue || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    function splitCustomFieldLines(value) {
+      var lines = String(value || '')
+        .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n')
+        .split('\n')
+        .map(function (line) { return line.trim(); });
+      while (lines.length > 0 && lines[lines.length - 1] === '') {
+        lines.pop();
+      }
+      return lines;
+    }
+
+    function parseCustomData() {
+      var mainEl = document.getElementById("customMainTextarea");
+      var subEl = document.getElementById("customSubtitleTextarea");
+      var qrEl = document.getElementById("customQrTextarea");
+
+      var mainLines = splitCustomFieldLines(mainEl ? mainEl.value : '');
+      var subLines = splitCustomFieldLines(subEl ? subEl.value : '');
+      var qrLines = splitCustomFieldLines(qrEl ? qrEl.value : '');
       var result = [];
-      
+
       var copyInput = document.getElementById("customCopyCount");
       var copyCount = copyInput ? parseInt(copyInput.value) : 1;
       if (isNaN(copyCount) || copyCount < 1) {
         copyCount = 1;
       }
-      
+
       var layout = document.getElementById("customLabelType").value;
       if (layout === 'pcb' && copyCount > 9) {
         copyCount = 9;
       }
 
-      if (layout === 'ke_modem' && textareaValue.trim() === '') {
+      var rowCount = Math.max(mainLines.length, subLines.length, qrLines.length);
+
+      if (layout === 'ke_modem' && rowCount === 0) {
         for (var c = 0; c < copyCount; c++) {
           for (var s = 0; s < 6; s++) {
             result.push({ main: 'KE', subtitle: 'MODEM', qr: '' });
@@ -4317,14 +4354,17 @@ if ($menu === 'record') {
         }
         return result;
       }
-      
-      for (var i = 0; i < lines.length; i++) {
-        var line = lines[i].trim();
-        if (line === '') continue;
-        var parts = line.split('|');
-        var main = parts[0] ? parts[0].trim() : '';
-        var subtitle = parts[1] ? parts[1].trim() : '';
-        var qr = parts.length > 2 ? parts.slice(2).join('|').trim() : '';
+
+      var broadcastSubtitle = (subLines.length === 1 && rowCount > 1) ? subLines[0] : null;
+
+      for (var i = 0; i < rowCount; i++) {
+        var main = i < mainLines.length ? mainLines[i] : '';
+        var subtitle = broadcastSubtitle !== null
+          ? broadcastSubtitle
+          : (i < subLines.length ? subLines[i] : '');
+        var qr = i < qrLines.length ? qrLines[i] : '';
+
+        if (!main && !subtitle && !qr) continue;
 
         if (layout === 'ke_modem') {
           if (!subtitle && main) {
@@ -4339,7 +4379,7 @@ if ($menu === 'record') {
           if (!main) main = 'KE';
           if (!subtitle) subtitle = 'MODEM';
         }
-        
+
         for (var c = 0; c < copyCount; c++) {
           result.push({ main: main, subtitle: subtitle, qr: qr });
         }
@@ -4350,8 +4390,7 @@ if ($menu === 'record') {
     function printCustomLabels() {
       var layout = document.getElementById("customLabelType").value;
       var generateBarcode = document.getElementById("customGenerateBarcode").checked;
-      var dataText = document.getElementById("customTextarea").value;
-      var items = parseCustomData(dataText);
+      var items = parseCustomData();
       if (items.length === 0) {
         alert("Masukkan data untuk diprint terlebih dahulu.");
         return;
@@ -4419,7 +4458,7 @@ if ($menu === 'record') {
           }
           .label svg {
             width: 23.27mm;
-            height: 6.96mm;
+            height: 5.96mm;
             margin-bottom: 0px;
             shape-rendering: crispEdges;
             overflow: visible;
@@ -4429,7 +4468,7 @@ if ($menu === 'record') {
             height: 9px;
             margin-top: calc(-3.4px - 0.2mm);
             font-family: Calibri, Arial, sans-serif;
-            font-size: 5.6pt;
+            font-size: 6pt;
             font-weight: 400;
             letter-spacing: 0.01em;
             display: block;
@@ -4440,7 +4479,7 @@ if ($menu === 'record') {
             margin-top: -0.4px;
             font-family: Calibri, Arial, sans-serif;
             font-size: 6.8px;
-            font-weight: 400;
+            font-weight: 800;
             letter-spacing: 0.01em;
             display: block;
           }
@@ -5339,7 +5378,7 @@ if ($menu === 'record') {
               w.document.write('<div class="barcode-wrap">');
               w.document.write('<div class="prod-line hd-text" data-align="center" data-text="' + escapeHtml(item.subtitle) + '"></div>');
               if (generateBarcode && item.main) {
-                w.document.write('<svg id="' + svgId + '"></svg>');
+                w.document.write('<svg id="' + svgId + '" data-barcode-value="' + escapeHtml(item.main) + '"></svg>');
               }
               w.document.write('<div class="serial">' + serialSpansHtml + '</div>');
               w.document.write('</div>');
@@ -5373,11 +5412,11 @@ if ($menu === 'record') {
           chunk.forEach(function(item, idx) {
             if (generateBarcode && item.main) {
               var id = "code_" + pageIndex + "_" + idx;
-              w.document.write('try{JsBarcode("#' + id + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, fontSize:11, height:54.5, width:3, margin:0});}catch(e){}');
+              w.document.write('try{JsBarcode("#' + id + '", "' + escapeJs(item.main) + '", {format:"CODE128", displayValue:false, fontSize:11, height:54.5, width:3, margin:0, marginLeft:12, marginRight:12, marginTop:0, marginBottom:0});}catch(e){}');
             }
           });
         });
-        w.document.write('Array.prototype.forEach.call(document.querySelectorAll("svg[id^=\\\"code_\\\"]"), function(svg) { svg.setAttribute("shape-rendering", "crispEdges"); svg.setAttribute("vector-effect", "non-scaling-stroke"); });');
+        w.document.write('Array.prototype.forEach.call(document.querySelectorAll("svg[id^=code_]"), function(svg) { var vb = (svg.getAttribute("viewBox") || "").trim().split(/\\s+/); var vbW = parseFloat(vb[2]), vbH = parseFloat(vb[3]); if (isFinite(vbW) && vbW > 0 && isFinite(vbH) && vbH > 0) { var barW = Math.max(1, vbW - 24); var beforeMm = Math.min(6.96, 23.27 * (vbH / barW)); var targetMm = Math.max(2.0, beforeMm - 1.0); var newH = targetMm * vbW / 23.27; var sy = newH / vbH; Array.prototype.forEach.call(svg.querySelectorAll("rect"), function(r) { var rh = parseFloat(r.getAttribute("height")); if (isFinite(rh)) r.setAttribute("height", (rh * sy).toFixed(3)); }); svg.setAttribute("height", newH.toFixed(3) + "px"); svg.setAttribute("viewBox", "0 0 " + vbW + " " + newH.toFixed(3)); } svg.setAttribute("shape-rendering", "crispEdges"); svg.setAttribute("vector-effect", "non-scaling-stroke"); });');
       } else if (layout === 'custom_size') {
         var widthVal = parseFloat(document.getElementById("customLabelWidth").value) || 50;
         var heightVal = parseFloat(document.getElementById("customLabelHeight").value) || 25;
@@ -5444,8 +5483,7 @@ if ($menu === 'record') {
     function updateCustomPreview() {
       var layout = document.getElementById("customLabelType").value;
       var generateBarcode = document.getElementById("customGenerateBarcode").checked;
-      var dataText = document.getElementById("customTextarea").value;
-      var items = parseCustomData(dataText);
+      var items = parseCustomData();
       var container = document.getElementById("customPreviewContainer");
       var previewCard = document.getElementById("customPreviewCard");
 
