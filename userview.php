@@ -229,9 +229,12 @@ function buildNameplateSerialSpans($rawNumber)
     return $html;
 }
 
-function buildHdTextPlaceholder($className, $text, $align = 'left')
+function buildHdTextPlaceholder($className, $text, $align = 'left', $strokeWidth = null)
 {
-    return '<div class="' . htmlspecialchars($className, ENT_QUOTES, 'UTF-8') . ' hd-text" data-align="' . htmlspecialchars($align, ENT_QUOTES, 'UTF-8') . '" data-text="' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '"></div>';
+    $extraAttr = ($strokeWidth !== null && is_numeric($strokeWidth))
+        ? ' data-stroke-width="' . htmlspecialchars((string) $strokeWidth, ENT_QUOTES, 'UTF-8') . '"'
+        : '';
+    return '<div class="' . htmlspecialchars($className, ENT_QUOTES, 'UTF-8') . ' hd-text" data-align="' . htmlspecialchars($align, ENT_QUOTES, 'UTF-8') . '" data-text="' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '"' . $extraAttr . '></div>';
 }
 
 function buildEvPcbCodeLine($numberText, $batchText = 'Batch', $isPreview = false)
@@ -511,8 +514,8 @@ w.document.write(`
 	    height: 7px;
 	    margin-top: -0.4px;
 	    font-family: Calibri, Arial, sans-serif;
-	    font-size: 6.8px;
-	    font-weight: 800;
+	    font-size: 7px;
+	    font-weight: 1000;
 	    letter-spacing: 0.01em;
 	    display: block;
 	  }
@@ -521,8 +524,8 @@ w.document.write(`
 		    height: 6.5px;
 		    margin-top: -0.4px;
 		    font-family: Calibri, Arial, sans-serif;
-		    font-size: 6.7px;
-		    font-weight: 800;
+		    font-size: 6.9px;
+		    font-weight: 1000;
 		    letter-spacing: 0;
 		    display: block;
 		  }
@@ -570,7 +573,7 @@ w.document.write('</style></head><body onload="window.print();">');
         w.document.write('<td class="label">');
         w.document.write('<svg id="<?= $id ?>"></svg>');
 	        w.document.write('<?= addslashes($isEvChargerPrint ? buildEvPcbCodeLine($num, 'Batch ' . $batch_num) : buildHdTextPlaceholder('pcb-code-text', $num, 'center')) ?>');
-	        w.document.write('<?= addslashes(buildHdTextPlaceholder($isEvChargerPrint ? 'ev-pcb-custom-text' : 'pcb-custom-text', $customText, 'center')) ?>');
+	        w.document.write('<?= addslashes(buildHdTextPlaceholder($isEvChargerPrint ? 'ev-pcb-custom-text' : 'pcb-custom-text', $customText, 'center', $isEvChargerPrint ? null : '0.90')) ?>');
         w.document.write('</td>');
       <?php else: ?>
         w.document.write('<td></td>');
@@ -584,7 +587,7 @@ w.document.write('</style></head><body onload="window.print();">');
 <?php endforeach; ?>
 
 w.document.write('<script src="JS2/JsBarcode.all.min.js"><\/script>');
-w.document.write('<script src="JS2/text-hd-offline.js"><\/script>');
+w.document.write('<script src="JS2/text-hd-offline.js?v=<?= file_exists(__DIR__ . '/JS2/text-hd-offline.js') ? filemtime(__DIR__ . '/JS2/text-hd-offline.js') : time() ?>"><\/script>');
 w.document.write('<script>');
 <?php
         foreach ($chunks as $pageIndex => $chunk) {
@@ -1110,17 +1113,17 @@ if ($menu === 'record') {
     $evSnRecordRows = [];
     $machineIdRecordRows = [];
 
-    $pcbRecordRes = $koneksi->query("SELECT nama_batch, printed_at, start_number, end_number, username FROM log_print ORDER BY printed_at DESC LIMIT 200");
+    $pcbRecordRes = $koneksi->query("SELECT batch_id, nama_batch, printed_at, start_number, end_number, username FROM log_print ORDER BY printed_at DESC LIMIT 200");
     while ($pcbRecordRes && $recordRow = $pcbRecordRes->fetch_assoc()) {
         $pcbRecordRows[] = $recordRow;
     }
 
-    $nameplateRecordRes = $koneksi->query("SELECT nama_batch, printed_at, start_number, end_number, username FROM nameplate_log_print ORDER BY printed_at DESC LIMIT 200");
+    $nameplateRecordRes = $koneksi->query("SELECT batch_id, nama_batch, printed_at, start_number, end_number, username FROM nameplate_log_print ORDER BY printed_at DESC LIMIT 200");
     while ($nameplateRecordRes && $recordRowNp = $nameplateRecordRes->fetch_assoc()) {
         $nameplateRecordRows[] = $recordRowNp;
     }
 
-    $evChargerRecordRes = $koneksi->query("SELECT nama_batch, manual_wo, printed_at, start_number, end_number, username FROM ev_charger_log_print ORDER BY printed_at DESC LIMIT 200");
+    $evChargerRecordRes = $koneksi->query("SELECT id, batch_id, wo, nama_batch, manual_wo, printed_at, start_number, end_number, username FROM ev_charger_log_print ORDER BY printed_at DESC, id DESC LIMIT 200");
     while ($evChargerRecordRes && $recordRowEv = $evChargerRecordRes->fetch_assoc()) {
         $evChargerRecordRows[] = $recordRowEv;
     }
@@ -1132,6 +1135,7 @@ if ($menu === 'record') {
             'printed_at' => $recordRowSn['printed_at'],
             'start_number' => $recordRowSn['start_sn'],
             'end_number' => $recordRowSn['end_sn'],
+            'quantity' => isset($recordRowSn['total_printed']) ? (string) $recordRowSn['total_printed'] : null,
             'username' => $recordRowSn['username']
         ];
     }
@@ -1143,15 +1147,144 @@ if ($menu === 'record') {
             'printed_at' => $recordRowMch['printed_at'],
             'start_number' => $recordRowMch['start_id'],
             'end_number' => $recordRowMch['end_id'],
+            'quantity' => isset($recordRowMch['total_printed']) ? (string) $recordRowMch['total_printed'] : null,
             'username' => $recordRowMch['username']
         ];
     }
 
+    $enrichRecordPrintQuantities = function ($koneksi, array $rows, $numberTable) {
+        if (empty($rows)) {
+            return $rows;
+        }
+        $batchIds = [];
+        foreach ($rows as $row) {
+            $bid = (int) ($row['batch_id'] ?? 0);
+            if ($bid > 0) {
+                $batchIds[$bid] = $bid;
+            }
+        }
+        $batchSummary = [];
+        $boundaryIds = [];
+        if (!empty($batchIds)) {
+            $inList = implode(',', array_values($batchIds));
+            $summaryRes = $koneksi->query(
+                "SELECT batch_id, COUNT(id) AS cnt, MIN(id) AS min_id, MAX(id) AS max_id
+                 FROM {$numberTable}
+                 WHERE batch_id IN ({$inList})
+                 GROUP BY batch_id"
+            );
+            while ($summaryRes && $sr = $summaryRes->fetch_assoc()) {
+                $bid = (int) $sr['batch_id'];
+                $minId = (int) $sr['min_id'];
+                $maxId = (int) $sr['max_id'];
+                $batchSummary[$bid] = [
+                    'cnt' => (int) $sr['cnt'],
+                    'min_id' => $minId,
+                    'max_id' => $maxId,
+                    'first_nomor' => null,
+                    'last_nomor' => null
+                ];
+                if ($minId > 0) {
+                    $boundaryIds[$minId] = $minId;
+                }
+                if ($maxId > 0) {
+                    $boundaryIds[$maxId] = $maxId;
+                }
+            }
+            if (!empty($boundaryIds)) {
+                $idInList = implode(',', array_values($boundaryIds));
+                $boundaryRes = $koneksi->query(
+                    "SELECT id, batch_id, nomor
+                     FROM {$numberTable}
+                     WHERE id IN ({$idInList})"
+                );
+                while ($boundaryRes && $br = $boundaryRes->fetch_assoc()) {
+                    $id = (int) $br['id'];
+                    $bid = (int) $br['batch_id'];
+                    $nomor = trim((string) ($br['nomor'] ?? ''));
+                    if (isset($batchSummary[$bid])) {
+                        if ($id === $batchSummary[$bid]['min_id']) {
+                            $batchSummary[$bid]['first_nomor'] = $nomor;
+                        }
+                        if ($id === $batchSummary[$bid]['max_id']) {
+                            $batchSummary[$bid]['last_nomor'] = $nomor;
+                        }
+                    }
+                }
+            }
+        }
+        $partialBatchIds = [];
+        foreach ($rows as $idx => $row) {
+            $startStr = trim((string) ($row['start_number'] ?? ''));
+            $endStr = trim((string) ($row['end_number'] ?? ''));
+            $bid = (int) ($row['batch_id'] ?? 0);
+            if ($startStr === '' && $endStr === '') {
+                $rows[$idx]['quantity'] = null;
+            } elseif ($startStr !== '' && $startStr === $endStr) {
+                $rows[$idx]['quantity'] = '1';
+            } elseif (
+                $bid > 0 &&
+                isset($batchSummary[$bid]) &&
+                $batchSummary[$bid]['first_nomor'] === $startStr &&
+                $batchSummary[$bid]['last_nomor'] === $endStr
+            ) {
+                $rows[$idx]['quantity'] = (string) $batchSummary[$bid]['cnt'];
+            } elseif ($bid > 0 && isset($batchSummary[$bid])) {
+                $partialBatchIds[$bid] = $bid;
+            }
+        }
+        $partialMap = [];
+        if (!empty($partialBatchIds)) {
+            $partialInList = implode(',', array_values($partialBatchIds));
+            $partialRes = $koneksi->query(
+                "SELECT batch_id, nomor
+                 FROM {$numberTable}
+                 WHERE batch_id IN ({$partialInList})
+                 ORDER BY batch_id ASC, id ASC"
+            );
+            while ($partialRes && $pr = $partialRes->fetch_row()) {
+                $partialMap[(int) $pr[0]][] = trim((string) $pr[1]);
+            }
+        }
+        foreach ($rows as $idx => $row) {
+            if (array_key_exists('quantity', $row)) {
+                continue;
+            }
+            $startStr = trim((string) ($row['start_number'] ?? ''));
+            $endStr = trim((string) ($row['end_number'] ?? ''));
+            $bid = (int) ($row['batch_id'] ?? 0);
+            $qty = null;
+            if (!empty($partialMap[$bid])) {
+                $nums = $partialMap[$bid];
+                $startIdx = -1;
+                $endIdx = -1;
+                foreach ($nums as $pos => $val) {
+                    if ($val === $startStr && $startIdx === -1) {
+                        $startIdx = $pos;
+                    }
+                    if ($val === $endStr) {
+                        $endIdx = $pos;
+                    }
+                }
+                if ($startIdx !== -1 && $endIdx !== -1 && $startIdx <= $endIdx) {
+                    $qty = (string) ($endIdx - $startIdx + 1);
+                }
+            }
+            if ($qty === null && preg_match('/^(.*?)(\d+)$/', $startStr, $m1) && preg_match('/^(.*?)(\d+)$/', $endStr, $m2)) {
+                if ($m1[1] === $m2[1] && bccomp($m1[2], $m2[2]) <= 0) {
+                    $qty = bcadd(bcsub($m2[2], $m1[2]), '1');
+                }
+            }
+            $rows[$idx]['quantity'] = $qty;
+        }
+        return $rows;
+    };
+
     if ($recordType === 'nameplate') {
-        $activeRecordRows = $nameplateRecordRows;
+        $activeRecordRows = $enrichRecordPrintQuantities($koneksi, $nameplateRecordRows, 'nameplate_nomor_barcode');
         $activeRecordLabel = 'Nameplate';
     } elseif ($recordType === 'ev_charger') {
-        $activeRecordRows = $evChargerRecordRows;
+        $activeRecordRows = $enrichRecordPrintQuantities($koneksi, $evChargerRecordRows, 'ev_charger_nomor_barcode');
         $activeRecordLabel = 'EV Charger';
     } elseif ($recordType === 'ev_charger_sn') {
         $activeRecordRows = $evSnRecordRows;
@@ -1160,7 +1293,7 @@ if ($menu === 'record') {
         $activeRecordRows = $machineIdRecordRows;
         $activeRecordLabel = 'ID Mesin';
     } else {
-        $activeRecordRows = $pcbRecordRows;
+        $activeRecordRows = $enrichRecordPrintQuantities($koneksi, $pcbRecordRows, 'nomor_barcode');
         $activeRecordLabel = 'PCB';
     }
 }
@@ -1239,7 +1372,7 @@ if ($menu === 'record') {
   <script src="JS2/JsBarcode.all.min.js"></script>
   <script src="JS2/qrcode-generator.min.js"></script>
   <script src="JS2/qrcode-offline.js"></script>
-  <script src="JS2/text-hd-offline.js"></script>
+  <script src="JS2/text-hd-offline.js?v=<?= file_exists(__DIR__ . '/JS2/text-hd-offline.js') ? filemtime(__DIR__ . '/JS2/text-hd-offline.js') : time() ?>"></script>
   <script>
     window.QRCodeRuntime = window.QRCodeRuntime || (function () {
       function resolveMode(text) {
@@ -2763,6 +2896,89 @@ if ($menu === 'record') {
       margin-bottom: 12px;
       max-width: 340px;
     }
+    .record-action-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+    }
+    .record-action-btn {
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border-radius: 8px;
+      border: 1px solid var(--content-line-strong);
+      background: var(--content-panel-soft);
+      color: var(--content-text);
+      cursor: pointer;
+      white-space: nowrap;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+    .record-action-btn:hover {
+      filter: brightness(1.08);
+    }
+    .record-btn-download {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.14);
+      color: #059669;
+    }
+    [data-theme="dark"] .record-btn-download {
+      color: #34d399;
+    }
+    .ev-check-col {
+      width: 38px;
+      text-align: center !important;
+      padding: 6px !important;
+    }
+    .ev-row-check,
+    #evSelectAllVisible {
+      width: 16px;
+      height: 16px;
+      cursor: pointer;
+      accent-color: #10b981;
+      vertical-align: middle;
+    }
+    .ev-bulk-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+      flex-wrap: wrap;
+    }
+    .ev-bulk-download-btn {
+      background: #10b981;
+      border: 1px solid #10b981;
+      color: #fff;
+      padding: 0 14px;
+      height: 38px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: opacity 0.15s ease, filter 0.15s ease;
+    }
+    .ev-bulk-download-btn:hover:not(:disabled) {
+      filter: brightness(1.06);
+    }
+    .ev-bulk-download-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .ev-bulk-clear-btn {
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
     .record-toolbar {
       display: flex;
       align-items: end;
@@ -3940,10 +4156,23 @@ if ($menu === 'record') {
                   </div>
                   <button type="button" id="recordDateClear" class="record-date-clear">Reset</button>
                 </div>
+                <?php if ($recordType === 'ev_charger'): ?>
+                  <div class="ev-bulk-actions">
+                    <button type="button" id="evClearSelectedBtn" class="ev-bulk-clear-btn" style="display: none;">Batal Pilih</button>
+                    <button type="button" id="evDownloadSelectedBtn" class="ev-bulk-download-btn" disabled>
+                      &#128229; Download Terpilih (<span id="evSelectedCount">0</span>)
+                    </button>
+                  </div>
+                <?php endif; ?>
               </div>
               <table class="record-table">
                 <thead>
                   <tr>
+                    <?php if ($recordType === 'ev_charger'): ?>
+                      <th class="ev-check-col">
+                        <input type="checkbox" id="evSelectAllVisible" title="Pilih semua baris di halaman ini">
+                      </th>
+                    <?php endif; ?>
                     <th>Record Batch</th>
                     <?php if ($recordType === 'ev_charger'): ?>
                       <th>No. Work Order</th>
@@ -3951,17 +4180,33 @@ if ($menu === 'record') {
                     <th>Tanggal Print</th>
                     <th>Nomor Awal</th>
                     <th>Nomor Akhir</th>
+                    <th style="text-align: center; white-space: nowrap;">Quantity</th>
                     <th>User</th>
+                    <?php if ($recordType === 'ev_charger'): ?>
+                      <th style="width: 110px; text-align: center;">Aksi</th>
+                    <?php endif; ?>
                   </tr>
                 </thead>
                 <tbody>
                   <?php foreach ($activeRecordRows as $recordItem): ?>
+                    <?php
+                    $evRecId = (int) ($recordItem['id'] ?? 0);
+                    $rawQty = $recordItem['quantity'] ?? null;
+                    $recordQtyDisplay = ($rawQty !== null && $rawQty !== '')
+                        ? number_format((float) $rawQty, 0, ',', '.')
+                        : '-';
+                    ?>
                     <tr
                       data-printed-date="<?= htmlspecialchars(date('Y-m-d', strtotime($recordItem['printed_at']))) ?>"
                       data-start-number="<?= htmlspecialchars($recordItem['start_number']) ?>"
                       data-end-number="<?= htmlspecialchars($recordItem['end_number']) ?>"
                       data-manual-wo="<?= htmlspecialchars($recordItem['manual_wo'] ?? '') ?>"
                     >
+                      <?php if ($recordType === 'ev_charger'): ?>
+                        <td class="ev-check-col">
+                          <input type="checkbox" class="ev-row-check" value="<?= $evRecId ?>" aria-label="Pilih record <?= $evRecId ?>">
+                        </td>
+                      <?php endif; ?>
                       <td><?= htmlspecialchars($recordItem['nama_batch']) ?></td>
                       <?php if ($recordType === 'ev_charger'): ?>
                         <td><?= htmlspecialchars(($recordItem['manual_wo'] ?? '') !== '' ? $recordItem['manual_wo'] : '-') ?></td>
@@ -3969,7 +4214,19 @@ if ($menu === 'record') {
                       <td><?= htmlspecialchars(date('Y-m-d H:i:s', strtotime($recordItem['printed_at']))) ?></td>
                       <td><?= htmlspecialchars($recordItem['start_number']) ?></td>
                       <td><?= htmlspecialchars($recordItem['end_number']) ?></td>
+                      <td style="text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600;"><?= htmlspecialchars($recordQtyDisplay) ?></td>
                       <td><?= htmlspecialchars($recordItem['username'] ?? '-') ?></td>
+                      <?php if ($recordType === 'ev_charger'): ?>
+                        <td style="text-align: center;">
+                          <div class="record-action-group">
+                            <a
+                              href="export_ev_printed_range.php?ids=<?= $evRecId ?>"
+                              class="record-action-btn record-btn-download"
+                              title="Download Excel record ini saja"
+                            >Download</a>
+                          </div>
+                        </td>
+                      <?php endif; ?>
                     </tr>
                   <?php endforeach; ?>
                 </tbody>
@@ -4131,6 +4388,91 @@ if ($menu === 'record') {
                   applySearch(true);
                 })();
               </script>
+              <?php if ($recordType === 'ev_charger'): ?>
+                <script>
+                  (function () {
+                    var selectAll = document.getElementById("evSelectAllVisible");
+                    var downloadBtn = document.getElementById("evDownloadSelectedBtn");
+                    var clearBtn = document.getElementById("evClearSelectedBtn");
+                    var countEl = document.getElementById("evSelectedCount");
+                    var table = document.querySelector(".record-table");
+                    if (!table || !downloadBtn) return;
+
+                    function getAllChecks() {
+                      return Array.prototype.slice.call(table.querySelectorAll(".ev-row-check"));
+                    }
+                    function getVisibleChecks() {
+                      return getAllChecks().filter(function (cb) {
+                        var tr = cb.closest("tr");
+                        return tr && tr.style.display !== "none";
+                      });
+                    }
+                    function getSelectedIds() {
+                      return getAllChecks().filter(function (cb) { return cb.checked && Number(cb.value) > 0; }).map(function (cb) { return cb.value; });
+                    }
+                    function syncUi() {
+                      var selectedIds = getSelectedIds();
+                      var total = selectedIds.length;
+                      if (countEl) countEl.textContent = String(total);
+                      downloadBtn.disabled = total === 0;
+                      if (clearBtn) clearBtn.style.display = total > 0 ? "" : "none";
+
+                      if (selectAll) {
+                        var vis = getVisibleChecks();
+                        if (vis.length === 0) {
+                          selectAll.checked = false;
+                          selectAll.indeterminate = false;
+                          selectAll.disabled = true;
+                        } else {
+                          selectAll.disabled = false;
+                          var visChecked = vis.filter(function (cb) { return cb.checked; }).length;
+                          selectAll.checked = visChecked === vis.length;
+                          selectAll.indeterminate = visChecked > 0 && visChecked < vis.length;
+                        }
+                      }
+                    }
+
+                    table.addEventListener("change", function (event) {
+                      if (event.target && event.target.classList.contains("ev-row-check")) {
+                        syncUi();
+                      }
+                    });
+                    if (selectAll) {
+                      selectAll.addEventListener("change", function () {
+                        var targetState = selectAll.checked;
+                        getVisibleChecks().forEach(function (cb) {
+                          cb.checked = targetState;
+                        });
+                        syncUi();
+                      });
+                    }
+                    if (clearBtn) {
+                      clearBtn.addEventListener("click", function () {
+                        getAllChecks().forEach(function (cb) { cb.checked = false; });
+                        syncUi();
+                      });
+                    }
+                    downloadBtn.addEventListener("click", function () {
+                      var ids = getSelectedIds();
+                      if (ids.length === 0) return;
+                      window.location.href = "export_ev_printed_range.php?ids=" + encodeURIComponent(ids.join(","));
+                    });
+
+                    ["recordPrevPage", "recordNextPage", "recordJumpBtn", "recordDateClear"].forEach(function (id) {
+                      var el = document.getElementById(id);
+                      if (el) el.addEventListener("click", function () { setTimeout(syncUi, 0); });
+                    });
+                    ["recordNumberSearch", "recordDateFilter"].forEach(function (id) {
+                      var el = document.getElementById(id);
+                      if (el) {
+                        el.addEventListener("input", function () { setTimeout(syncUi, 0); });
+                        el.addEventListener("change", function () { setTimeout(syncUi, 0); });
+                      }
+                    });
+                    syncUi();
+                  })();
+                </script>
+              <?php endif; ?>
             <?php endif; ?>
           </div>
         </div>
@@ -4478,8 +4820,8 @@ if ($menu === 'record') {
             height: 7px;
             margin-top: -0.4px;
             font-family: Calibri, Arial, sans-serif;
-            font-size: 6.8px;
-            font-weight: 800;
+            font-size: 7px;
+            font-weight: 1000;
             letter-spacing: 0.01em;
             display: block;
           }
@@ -5399,7 +5741,7 @@ if ($menu === 'record') {
       w.document.write('<script src="JS2/JsBarcode.all.min.js"><\/script>');
       w.document.write('<script src="JS2/qrcode-generator.min.js"><\/script>');
       w.document.write('<script src="JS2/qrcode-offline.js"><\/script>');
-      w.document.write('<script src="JS2/text-hd-offline.js"><\/script>');
+      w.document.write('<script src="JS2/text-hd-offline.js?v=<?= file_exists(__DIR__ . '/JS2/text-hd-offline.js') ? filemtime(__DIR__ . '/JS2/text-hd-offline.js') : time() ?>"><\/script>');
       w.document.write('<script>');
       w.document.write('(function(){');
       

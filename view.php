@@ -9,9 +9,9 @@ if (!isset($_SESSION['username']) || $_SESSION['role'] !== 'admin') {
     exit;
 }
 
-$allowedMenus = ['pcb', 'ev_charger', 'ev_charger_sn', 'machine_id', 'nameplate', 'record', 'custom', 'setting'];
+$allowedMenus = ['monitoring', 'pcb', 'ev_charger', 'ev_charger_sn', 'machine_id', 'nameplate', 'record', 'custom', 'setting'];
 $requestedMenu = isset($_REQUEST['menu']) ? (string) $_REQUEST['menu'] : '';
-$menu = in_array($requestedMenu, $allowedMenus, true) ? $requestedMenu : 'pcb';
+$menu = in_array($requestedMenu, $allowedMenus, true) ? $requestedMenu : 'monitoring';
 $isEvChargerMenu = $menu === 'ev_charger';
 $isEvChargerSnMenu = $menu === 'ev_charger_sn';
 
@@ -508,9 +508,12 @@ function buildNameplateSerialSpans($rawNumber)
     return $html;
 }
 
-function buildHdTextPlaceholder($className, $text, $align = 'left')
+function buildHdTextPlaceholder($className, $text, $align = 'left', $strokeWidth = null)
 {
-    return '<div class="' . htmlspecialchars($className, ENT_QUOTES, 'UTF-8') . ' hd-text" data-align="' . htmlspecialchars($align, ENT_QUOTES, 'UTF-8') . '" data-text="' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '"></div>';
+    $extraAttr = ($strokeWidth !== null && is_numeric($strokeWidth))
+        ? ' data-stroke-width="' . htmlspecialchars((string) $strokeWidth, ENT_QUOTES, 'UTF-8') . '"'
+        : '';
+    return '<div class="' . htmlspecialchars($className, ENT_QUOTES, 'UTF-8') . ' hd-text" data-align="' . htmlspecialchars($align, ENT_QUOTES, 'UTF-8') . '" data-text="' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '"' . $extraAttr . '></div>';
 }
 
 function buildEvPcbCodeLine($numberText, $batchText = 'Batch', $isPreview = false)
@@ -746,6 +749,275 @@ function parseBarcodeRange($startStr, $endStr)
         'pad_len' => $padLen
     ];
 }
+
+// ====== RECORD EV CHARGER: EDIT NO. WORK ORDER & SPLIT NOMOR (ADMIN ONLY) ======
+function getEvChargerRecordNumberList($koneksi, array $recordRow)
+{
+    $batchId = (int) ($recordRow['batch_id'] ?? 0);
+    $startNum = trim((string) ($recordRow['start_number'] ?? ''));
+    $endNum = trim((string) ($recordRow['end_number'] ?? ''));
+    $numbers = [];
+
+    if ($batchId > 0) {
+        $res = $koneksi->query("SELECT nomor FROM ev_charger_nomor_barcode WHERE batch_id = $batchId ORDER BY id ASC");
+        $allBatchNums = [];
+        while ($res && $r = $res->fetch_assoc()) {
+            $n = trim((string) ($r['nomor'] ?? ''));
+            if ($n !== '') {
+                $allBatchNums[] = $n;
+            }
+        }
+        if (!empty($allBatchNums)) {
+            $startIdx = -1;
+            $endIdx = -1;
+            foreach ($allBatchNums as $idx => $val) {
+                if ($val === $startNum && $startIdx === -1) {
+                    $startIdx = $idx;
+                }
+                if ($val === $endNum) {
+                    $endIdx = $idx;
+                }
+            }
+            if ($startIdx !== -1 && $endIdx !== -1 && $startIdx <= $endIdx) {
+                $numbers = array_slice($allBatchNums, $startIdx, ($endIdx - $startIdx + 1));
+            }
+        }
+    }
+
+    if (empty($numbers) && $startNum !== '' && $endNum !== '') {
+        if ($startNum === $endNum) {
+            $numbers = [$startNum];
+        } else {
+            $rangeInfo = parseBarcodeRange($startNum, $endNum);
+            if (!empty($rangeInfo['success']) && bccomp($rangeInfo['count'], '5000') <= 0) {
+                $prefix = $rangeInfo['prefix'];
+                $curr = $rangeInfo['start_num'];
+                $end = $rangeInfo['end_num'];
+                $padLen = (int) $rangeInfo['pad_len'];
+                while (bccomp($curr, $end) <= 0) {
+                    $numbers[] = $prefix . str_pad($curr, $padLen, '0', STR_PAD_LEFT);
+                    $curr = bcadd($curr, '1');
+                }
+            }
+        }
+    }
+
+    return $numbers;
+}
+
+if (isset($_GET['action']) && $_GET['action'] === 'get_ev_record_numbers') {
+    header('Content-Type: application/json; charset=utf-8');
+    if (($_SESSION['role'] ?? '') !== 'admin') {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Akses ditolak. Fitur ini hanya untuk admin.']);
+        exit;
+    }
+    $recordId = (int) ($_GET['record_id'] ?? 0);
+    if ($recordId <= 0) {
+        echo json_encode(['success' => false, 'error' => 'ID record tidak valid.']);
+        exit;
+    }
+    $recRes = $koneksi->query("SELECT id, batch_id, nama_batch, wo, manual_wo, printed_at, start_number, end_number, username FROM ev_charger_log_print WHERE id = $recordId LIMIT 1");
+    $recRow = $recRes ? $recRes->fetch_assoc() : null;
+    if (!$recRow) {
+        echo json_encode(['success' => false, 'error' => 'Data record EV Charger tidak ditemukan.']);
+        exit;
+    }
+    $numbers = getEvChargerRecordNumberList($koneksi, $recRow);
+    echo json_encode([
+        'success' => true,
+        'record' => [
+            'id' => (int) $recRow['id'],
+            'batch_id' => (int) $recRow['batch_id'],
+            'nama_batch' => (string) ($recRow['nama_batch'] ?? ''),
+            'wo' => (string) ($recRow['wo'] ?? ''),
+            'manual_wo' => (string) ($recRow['manual_wo'] ?? ''),
+            'printed_at' => (string) ($recRow['printed_at'] ?? ''),
+            'printed_at_display' => !empty($recRow['printed_at']) ? date('Y-m-d H:i:s', strtotime($recRow['printed_at'])) : '',
+            'start_number' => trim((string) ($recRow['start_number'] ?? '')),
+            'end_number' => trim((string) ($recRow['end_number'] ?? '')),
+            'username' => (string) ($recRow['username'] ?? '-')
+        ],
+        'numbers' => $numbers
+    ]);
+    exit;
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['edit_ev_record_wo'])) {
+    if (($_SESSION['role'] ?? '') !== 'admin') {
+        $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Akses ditolak. Fitur ini hanya untuk admin.'];
+        header("Location: view.php?menu=record&record_type=ev_charger");
+        exit;
+    }
+    $recordId = (int) ($_POST['record_id'] ?? 0);
+    $newManualWo = trim((string) ($_POST['manual_wo'] ?? ''));
+
+    if ($recordId <= 0) {
+        $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'ID record tidak valid.'];
+    } elseif (strlen($newManualWo) > 100) {
+        $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'No. Work Order maksimal 100 karakter.'];
+    } else {
+        $checkRes = $koneksi->query("SELECT id, nama_batch, start_number, end_number FROM ev_charger_log_print WHERE id = $recordId LIMIT 1");
+        $targetRec = $checkRes ? $checkRes->fetch_assoc() : null;
+        if (!$targetRec) {
+            $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Record EV Charger tidak ditemukan.'];
+        } else {
+            $safeManualWoSql = $newManualWo !== '' ? ("'" . $koneksi->real_escape_string($newManualWo) . "'") : "NULL";
+            $upd = $koneksi->query("UPDATE ev_charger_log_print SET manual_wo = $safeManualWoSql WHERE id = $recordId");
+            if ($upd) {
+                $displayWo = $newManualWo !== '' ? $newManualWo : '-';
+                $_SESSION['record_msg'] = [
+                    'type' => 'success',
+                    'text' => "No. Work Order untuk record {$targetRec['nama_batch']} ({$targetRec['start_number']} - {$targetRec['end_number']}) berhasil diubah menjadi '$displayWo'."
+                ];
+            } else {
+                $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Gagal memperbarui No. Work Order: ' . $koneksi->error];
+            }
+        }
+    }
+    header("Location: view.php?menu=record&record_type=ev_charger");
+    exit;
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['split_ev_record'])) {
+    if (($_SESSION['role'] ?? '') !== 'admin') {
+        $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Akses ditolak. Fitur ini hanya untuk admin.'];
+        header("Location: view.php?menu=record&record_type=ev_charger");
+        exit;
+    }
+    $recordId = (int) ($_POST['record_id'] ?? 0);
+    $splitStart = trim((string) ($_POST['split_start'] ?? ''));
+    $splitEnd = trim((string) ($_POST['split_end'] ?? ''));
+    $splitManualWo = trim((string) ($_POST['split_manual_wo'] ?? ''));
+
+    if ($recordId <= 0) {
+        $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'ID record tidak valid.'];
+    } elseif ($splitStart === '' || $splitEnd === '') {
+        $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Nomor awal dan nomor akhir split harus dipilih.'];
+    } elseif (strlen($splitManualWo) > 100) {
+        $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'No. Work Order maksimal 100 karakter.'];
+    } else {
+        $recRes = $koneksi->query("SELECT id, batch_id, nama_batch, wo, manual_wo, printed_at, start_number, end_number, username FROM ev_charger_log_print WHERE id = $recordId LIMIT 1");
+        $origRec = $recRes ? $recRes->fetch_assoc() : null;
+        if (!$origRec) {
+            $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Record EV Charger tidak ditemukan.'];
+        } else {
+            $numbers = getEvChargerRecordNumberList($koneksi, $origRec);
+            $totalNums = count($numbers);
+            if ($totalNums < 2) {
+                $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Record ini tidak dapat di-split karena hanya berisi 1 nomor atau daftar range tidak tersedia.'];
+            } else {
+                $startIdx = -1;
+                $endIdx = -1;
+                foreach ($numbers as $idx => $val) {
+                    if ($val === $splitStart && $startIdx === -1) {
+                        $startIdx = $idx;
+                    }
+                    if ($val === $splitEnd) {
+                        $endIdx = $idx;
+                    }
+                }
+
+                if ($startIdx === -1 || $endIdx === -1) {
+                    $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Nomor awal atau nomor akhir split tidak ditemukan dalam range record ini.'];
+                } elseif ($startIdx > $endIdx) {
+                    $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Nomor akhir split harus berada setelah atau sama dengan nomor awal split.'];
+                } elseif ($startIdx === 0 && $endIdx === ($totalNums - 1)) {
+                    $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Pilih sebagian range saja untuk melakukan split. Jika hanya ingin mengubah No. Work Order, gunakan tombol Edit WO.'];
+                } else {
+                    $origManualWo = trim((string) ($origRec['manual_wo'] ?? ''));
+                    $origManualWoSql = $origManualWo !== '' ? ("'" . $koneksi->real_escape_string($origManualWo) . "'") : "NULL";
+                    $splitManualWoSql = $splitManualWo !== '' ? ("'" . $koneksi->real_escape_string($splitManualWo) . "'") : "NULL";
+
+                    $segments = [];
+                    if ($startIdx > 0) {
+                        $segments[] = [
+                            'start' => $numbers[0],
+                            'end' => $numbers[$startIdx - 1],
+                            'manual_wo_sql' => $origManualWoSql,
+                            'count' => $startIdx
+                        ];
+                    }
+                    $segments[] = [
+                        'start' => $numbers[$startIdx],
+                        'end' => $numbers[$endIdx],
+                        'manual_wo_sql' => $splitManualWoSql,
+                        'count' => ($endIdx - $startIdx + 1)
+                    ];
+                    if ($endIdx < ($totalNums - 1)) {
+                        $segments[] = [
+                            'start' => $numbers[$endIdx + 1],
+                            'end' => $numbers[$totalNums - 1],
+                            'manual_wo_sql' => $origManualWoSql,
+                            'count' => ($totalNums - 1 - $endIdx)
+                        ];
+                    }
+
+                    $safeBatchId = (int) $origRec['batch_id'];
+                    $safeNamaBatch = $koneksi->real_escape_string((string) ($origRec['nama_batch'] ?? ''));
+                    $safeWo = $koneksi->real_escape_string((string) ($origRec['wo'] ?? ''));
+                    $safePrintedAt = $koneksi->real_escape_string((string) ($origRec['printed_at'] ?? ''));
+                    $usernameVal = $origRec['username'] ?? null;
+                    $safeUsernameSql = ($usernameVal !== null && $usernameVal !== '')
+                        ? ("'" . $koneksi->real_escape_string((string) $usernameVal) . "'")
+                        : "NULL";
+
+                    $isPg = method_exists($koneksi, 'isPostgres') && $koneksi->isPostgres();
+                    $koneksi->query($isPg ? 'BEGIN' : 'START TRANSACTION');
+                    $ok = true;
+                    $errMsg = '';
+
+                    $firstSeg = $segments[0];
+                    $safeStart0 = $koneksi->real_escape_string($firstSeg['start']);
+                    $safeEnd0 = $koneksi->real_escape_string($firstSeg['end']);
+                    $updSql = "UPDATE ev_charger_log_print
+                               SET start_number = '$safeStart0', end_number = '$safeEnd0', manual_wo = {$firstSeg['manual_wo_sql']}
+                               WHERE id = $recordId";
+                    if (!$koneksi->query($updSql)) {
+                        $ok = false;
+                        $errMsg = $koneksi->error;
+                    }
+
+                    if ($ok) {
+                        for ($i = 1; $i < count($segments); $i++) {
+                            $seg = $segments[$i];
+                            $safeStart = $koneksi->real_escape_string($seg['start']);
+                            $safeEnd = $koneksi->real_escape_string($seg['end']);
+                            $insSql = "INSERT INTO ev_charger_log_print (start_number, end_number, batch_id, nama_batch, wo, manual_wo, printed_at, username)
+                                       VALUES ('$safeStart', '$safeEnd', $safeBatchId, '$safeNamaBatch', '$safeWo', {$seg['manual_wo_sql']}, '$safePrintedAt', $safeUsernameSql)";
+                            if (!$koneksi->query($insSql)) {
+                                $ok = false;
+                                $errMsg = $koneksi->error;
+                                break;
+                            }
+                        }
+                    }
+
+                    if ($ok) {
+                        $koneksi->query('COMMIT');
+                        $summaryParts = [];
+                        foreach ($segments as $seg) {
+                            $summaryParts[] = $seg['start'] . ' - ' . $seg['end'] . ' (' . $seg['count'] . ' pcs)';
+                        }
+                        $printedDisplay = !empty($origRec['printed_at']) ? date('Y-m-d H:i:s', strtotime($origRec['printed_at'])) : '';
+                        $_SESSION['record_msg'] = [
+                            'type' => 'success',
+                            'text' => "Record {$origRec['nama_batch']} berhasil di-split menjadi " . count($segments) . " bagian dengan tanggal print tetap ($printedDisplay): " . implode(', ', $summaryParts) . '.'
+                        ];
+                    } else {
+                        $koneksi->query('ROLLBACK');
+                        $_SESSION['record_msg'] = ['type' => 'error', 'text' => 'Gagal melakukan split record: ' . $errMsg];
+                    }
+                }
+            }
+        }
+    }
+    header("Location: view.php?menu=record&record_type=ev_charger");
+    exit;
+}
+
+$recordMsg = $_SESSION['record_msg'] ?? null;
+unset($_SESSION['record_msg']);
 
 // ====== UPLOAD WO (RANGE NOMOR & FILE) ======
 $msgUpload = '';
@@ -1333,8 +1605,8 @@ w.document.write(`
 	    height: 7px;
 	    margin-top: -0.4px;
 	    font-family: Calibri, Arial, sans-serif;
-	    font-size: 6.8px;
-	    font-weight: 800;
+	    font-size: 7px;
+	    font-weight: 1000;
 	    letter-spacing: 0.01em;
 	    display: block;
 	  }
@@ -1343,8 +1615,8 @@ w.document.write(`
 		    height: 6.5px;
 		    margin-top: -0.4px;
 		    font-family: Calibri, Arial, sans-serif;
-		    font-size: 6.7px;
-		    font-weight: 800;
+		    font-size: 6.9px;
+		    font-weight: 1000;
 		    letter-spacing: 0;
 		    display: block;
 		  }
@@ -1389,7 +1661,7 @@ w.document.write('</style></head><body onload="window.print();">');
         w.document.write('<td class="label">');
         w.document.write('<svg id="<?= $id ?>"></svg>');
 	        w.document.write('<?= addslashes($isEvChargerPrint ? buildEvPcbCodeLine($num, 'Batch ' . $batch_num) : buildHdTextPlaceholder('pcb-code-text', $num, 'center')) ?>');
-	        w.document.write('<?= addslashes(buildHdTextPlaceholder($isEvChargerPrint ? 'ev-pcb-custom-text' : 'pcb-custom-text', $customText, 'center')) ?>');
+	        w.document.write('<?= addslashes(buildHdTextPlaceholder($isEvChargerPrint ? 'ev-pcb-custom-text' : 'pcb-custom-text', $customText, 'center', $isEvChargerPrint ? null : '0.90')) ?>');
         w.document.write('</td>');
       <?php else: ?>
         w.document.write('<td></td>');
@@ -1403,7 +1675,7 @@ w.document.write('</style></head><body onload="window.print();">');
 <?php endforeach; ?>
 
 w.document.write('<script src="JS2/JsBarcode.all.min.js"><\/script>');
-w.document.write('<script src="JS2/text-hd-offline.js"><\/script>');
+w.document.write('<script src="JS2/text-hd-offline.js?v=<?= file_exists(__DIR__ . '/JS2/text-hd-offline.js') ? filemtime(__DIR__ . '/JS2/text-hd-offline.js') : time() ?>"><\/script>');
 w.document.write('<script>');
 <?php
         foreach ($chunks as $pageIndex => $chunk) {
@@ -1907,17 +2179,17 @@ if ($selectedBatchIdNameplate) {
     }
 }
 
-$pcbRecordRes = $koneksi->query("SELECT nama_batch, printed_at, start_number, end_number, username FROM log_print ORDER BY printed_at DESC LIMIT 200");
+$pcbRecordRes = $koneksi->query("SELECT batch_id, nama_batch, printed_at, start_number, end_number, username FROM log_print ORDER BY printed_at DESC LIMIT 200");
 while ($pcbRecordRes && $recordRow = $pcbRecordRes->fetch_assoc()) {
     $pcbRecordRows[] = $recordRow;
 }
 
-$nameplateRecordRes = $koneksi->query("SELECT nama_batch, printed_at, start_number, end_number, username FROM nameplate_log_print ORDER BY printed_at DESC LIMIT 200");
+$nameplateRecordRes = $koneksi->query("SELECT batch_id, nama_batch, printed_at, start_number, end_number, username FROM nameplate_log_print ORDER BY printed_at DESC LIMIT 200");
 while ($nameplateRecordRes && $recordRowNp = $nameplateRecordRes->fetch_assoc()) {
     $nameplateRecordRows[] = $recordRowNp;
 }
 
-$evChargerRecordRes = $koneksi->query("SELECT nama_batch, manual_wo, printed_at, start_number, end_number, username FROM ev_charger_log_print ORDER BY printed_at DESC LIMIT 200");
+$evChargerRecordRes = $koneksi->query("SELECT id, batch_id, wo, nama_batch, manual_wo, printed_at, start_number, end_number, username FROM ev_charger_log_print ORDER BY printed_at DESC, id DESC LIMIT 200");
 $evChargerRecordRows = [];
 while ($evChargerRecordRes && $recordRowEv = $evChargerRecordRes->fetch_assoc()) {
     $evChargerRecordRows[] = $recordRowEv;
@@ -1931,6 +2203,7 @@ while ($evSnRecordRes && $recordRowSn = $evSnRecordRes->fetch_assoc()) {
         'printed_at' => $recordRowSn['printed_at'],
         'start_number' => $recordRowSn['start_sn'],
         'end_number' => $recordRowSn['end_sn'],
+        'quantity' => isset($recordRowSn['total_printed']) ? (string) $recordRowSn['total_printed'] : null,
         'username' => $recordRowSn['username']
     ];
 }
@@ -1943,15 +2216,149 @@ while ($machineIdRecordRes && $recordRowMch = $machineIdRecordRes->fetch_assoc()
         'printed_at' => $recordRowMch['printed_at'],
         'start_number' => $recordRowMch['start_id'],
         'end_number' => $recordRowMch['end_id'],
+        'quantity' => isset($recordRowMch['total_printed']) ? (string) $recordRowMch['total_printed'] : null,
         'username' => $recordRowMch['username']
     ];
 }
 
+$enrichRecordPrintQuantities = function ($koneksi, array $rows, $numberTable) {
+    if (empty($rows)) {
+        return $rows;
+    }
+    $batchIds = [];
+    foreach ($rows as $row) {
+        $bid = (int) ($row['batch_id'] ?? 0);
+        if ($bid > 0) {
+            $batchIds[$bid] = $bid;
+        }
+    }
+    $batchSummary = [];
+    $boundaryIds = [];
+    if (!empty($batchIds)) {
+        $inList = implode(',', array_values($batchIds));
+        $summaryRes = $koneksi->query(
+            "SELECT batch_id, COUNT(id) AS cnt, MIN(id) AS min_id, MAX(id) AS max_id
+             FROM {$numberTable}
+             WHERE batch_id IN ({$inList})
+             GROUP BY batch_id"
+        );
+        while ($summaryRes && $sr = $summaryRes->fetch_assoc()) {
+            $bid = (int) $sr['batch_id'];
+            $minId = (int) $sr['min_id'];
+            $maxId = (int) $sr['max_id'];
+            $batchSummary[$bid] = [
+                'cnt' => (int) $sr['cnt'],
+                'min_id' => $minId,
+                'max_id' => $maxId,
+                'first_nomor' => null,
+                'last_nomor' => null
+            ];
+            if ($minId > 0) {
+                $boundaryIds[$minId] = $minId;
+            }
+            if ($maxId > 0) {
+                $boundaryIds[$maxId] = $maxId;
+            }
+        }
+        if (!empty($boundaryIds)) {
+            $idInList = implode(',', array_values($boundaryIds));
+            $boundaryRes = $koneksi->query(
+                "SELECT id, batch_id, nomor
+                 FROM {$numberTable}
+                 WHERE id IN ({$idInList})"
+            );
+            while ($boundaryRes && $br = $boundaryRes->fetch_assoc()) {
+                $id = (int) $br['id'];
+                $bid = (int) $br['batch_id'];
+                $nomor = trim((string) ($br['nomor'] ?? ''));
+                if (isset($batchSummary[$bid])) {
+                    if ($id === $batchSummary[$bid]['min_id']) {
+                        $batchSummary[$bid]['first_nomor'] = $nomor;
+                    }
+                    if ($id === $batchSummary[$bid]['max_id']) {
+                        $batchSummary[$bid]['last_nomor'] = $nomor;
+                    }
+                }
+            }
+        }
+    }
+    $partialBatchIds = [];
+    foreach ($rows as $idx => $row) {
+        $startStr = trim((string) ($row['start_number'] ?? ''));
+        $endStr = trim((string) ($row['end_number'] ?? ''));
+        $bid = (int) ($row['batch_id'] ?? 0);
+        if ($startStr === '' && $endStr === '') {
+            $rows[$idx]['quantity'] = null;
+        } elseif ($startStr !== '' && $startStr === $endStr) {
+            $rows[$idx]['quantity'] = '1';
+        } elseif (
+            $bid > 0 &&
+            isset($batchSummary[$bid]) &&
+            $batchSummary[$bid]['first_nomor'] === $startStr &&
+            $batchSummary[$bid]['last_nomor'] === $endStr
+        ) {
+            $rows[$idx]['quantity'] = (string) $batchSummary[$bid]['cnt'];
+        } elseif ($bid > 0 && isset($batchSummary[$bid])) {
+            $partialBatchIds[$bid] = $bid;
+        }
+    }
+    $partialMap = [];
+    if (!empty($partialBatchIds)) {
+        $partialInList = implode(',', array_values($partialBatchIds));
+        $partialRes = $koneksi->query(
+            "SELECT batch_id, nomor
+             FROM {$numberTable}
+             WHERE batch_id IN ({$partialInList})
+             ORDER BY batch_id ASC, id ASC"
+        );
+        while ($partialRes && $pr = $partialRes->fetch_row()) {
+            $partialMap[(int) $pr[0]][] = trim((string) $pr[1]);
+        }
+    }
+    foreach ($rows as $idx => $row) {
+        if (array_key_exists('quantity', $row)) {
+            continue;
+        }
+        $startStr = trim((string) ($row['start_number'] ?? ''));
+        $endStr = trim((string) ($row['end_number'] ?? ''));
+        $bid = (int) ($row['batch_id'] ?? 0);
+        $qty = null;
+        if (!empty($partialMap[$bid])) {
+            $nums = $partialMap[$bid];
+            $startIdx = -1;
+            $endIdx = -1;
+            foreach ($nums as $pos => $val) {
+                if ($val === $startStr && $startIdx === -1) {
+                    $startIdx = $pos;
+                }
+                if ($val === $endStr) {
+                    $endIdx = $pos;
+                }
+            }
+            if ($startIdx !== -1 && $endIdx !== -1 && $startIdx <= $endIdx) {
+                $qty = (string) ($endIdx - $startIdx + 1);
+            }
+        }
+        if ($qty === null) {
+            $rangeInfo = parseBarcodeRange($startStr, $endStr);
+            if (!empty($rangeInfo['success'])) {
+                $qty = (string) $rangeInfo['count'];
+            }
+        }
+        $rows[$idx]['quantity'] = $qty;
+    }
+    return $rows;
+};
+
 if ($recordType === 'nameplate') {
-    $activeRecordRows = $nameplateRecordRows;
+    $activeRecordRows = ($menu === 'record')
+        ? $enrichRecordPrintQuantities($koneksi, $nameplateRecordRows, 'nameplate_nomor_barcode')
+        : $nameplateRecordRows;
     $activeRecordLabel = 'Nameplate';
 } elseif ($recordType === 'ev_charger') {
-    $activeRecordRows = $evChargerRecordRows;
+    $activeRecordRows = ($menu === 'record')
+        ? $enrichRecordPrintQuantities($koneksi, $evChargerRecordRows, 'ev_charger_nomor_barcode')
+        : $evChargerRecordRows;
     $activeRecordLabel = 'EV Charger';
 } elseif ($recordType === 'ev_charger_sn') {
     $activeRecordRows = $evSnRecordRows;
@@ -1960,7 +2367,9 @@ if ($recordType === 'nameplate') {
     $activeRecordRows = $machineIdRecordRows;
     $activeRecordLabel = 'ID Mesin';
 } else {
-    $activeRecordRows = $pcbRecordRows;
+    $activeRecordRows = ($menu === 'record')
+        ? $enrichRecordPrintQuantities($koneksi, $pcbRecordRows, 'nomor_barcode')
+        : $pcbRecordRows;
     $activeRecordLabel = 'PCB';
 }
 ?>
@@ -1974,6 +2383,9 @@ if ($recordType === 'nameplate') {
   <link rel="stylesheet" href="loading-swirling.css?v=<?= file_exists(__DIR__ . '/loading-swirling.css') ? filemtime(__DIR__ . '/loading-swirling.css') : time() ?>">
   <link rel="stylesheet" href="CSS/app-print-modal.css?v=<?= file_exists(__DIR__ . '/CSS/app-print-modal.css') ? filemtime(__DIR__ . '/CSS/app-print-modal.css') : time() ?>">
   <link rel="stylesheet" href="CSS/studio-ui.css?v=<?= file_exists(__DIR__ . '/CSS/studio-ui.css') ? filemtime(__DIR__ . '/CSS/studio-ui.css') : time() ?>">
+  <?php if ($menu === 'monitoring'): ?>
+  <link rel="stylesheet" href="CSS/monitoring-range.css?v=<?= file_exists(__DIR__ . '/CSS/monitoring-range.css') ? filemtime(__DIR__ . '/CSS/monitoring-range.css') : time() ?>">
+  <?php endif; ?>
   <script src="JS2/app-print-modal.js?v=<?= file_exists(__DIR__ . '/JS2/app-print-modal.js') ? filemtime(__DIR__ . '/JS2/app-print-modal.js') : time() ?>"></script>
   <script src="JS2/studio-ui.js?v=<?= file_exists(__DIR__ . '/JS2/studio-ui.js') ? filemtime(__DIR__ . '/JS2/studio-ui.js') : time() ?>"></script>
   <style>
@@ -2009,7 +2421,7 @@ if ($recordType === 'nameplate') {
   <script src="JS2/JsBarcode.all.min.js"></script>
   <script src="JS2/qrcode-generator.min.js"></script>
   <script src="JS2/qrcode-offline.js"></script>
-  <script src="JS2/text-hd-offline.js"></script>
+  <script src="JS2/text-hd-offline.js?v=<?= file_exists(__DIR__ . '/JS2/text-hd-offline.js') ? filemtime(__DIR__ . '/JS2/text-hd-offline.js') : time() ?>"></script>
   <script>
     window.QRCodeRuntime = window.QRCodeRuntime || (function () {
       function resolveMode(text) {
@@ -3615,6 +4027,277 @@ if ($recordType === 'nameplate') {
       margin-bottom: 0;
     }
 
+    .record-action-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+    }
+
+    .record-action-btn {
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border-radius: 8px;
+      border: 1px solid var(--content-line-strong);
+      background: var(--content-panel-soft);
+      color: var(--content-text);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+
+    .record-action-btn:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+
+    .record-action-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .record-btn-edit {
+      border-color: rgba(59, 130, 246, 0.4);
+      background: rgba(59, 130, 246, 0.12);
+      color: #2563eb;
+    }
+
+    .record-btn-download {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.14);
+      color: #059669;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .record-btn-split {
+      border-color: rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.14);
+      color: #d97706;
+    }
+
+    [data-theme="dark"] .record-btn-edit {
+      color: #60a5fa;
+    }
+
+    [data-theme="dark"] .record-btn-download {
+      color: #34d399;
+    }
+
+    [data-theme="dark"] .record-btn-split {
+      color: #fbbf24;
+    }
+
+    .ev-check-col {
+      width: 38px;
+      text-align: center !important;
+      padding: 6px !important;
+    }
+
+    .ev-row-check,
+    #evSelectAllVisible {
+      width: 16px;
+      height: 16px;
+      cursor: pointer;
+      accent-color: #10b981;
+      vertical-align: middle;
+    }
+
+    .ev-bulk-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+      flex-wrap: wrap;
+    }
+
+    .ev-bulk-download-btn {
+      background: #10b981;
+      border: 1px solid #10b981;
+      color: #fff;
+      padding: 0 14px;
+      height: 38px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: opacity 0.15s ease, filter 0.15s ease;
+    }
+
+    .ev-bulk-download-btn:hover:not(:disabled) {
+      filter: brightness(1.06);
+    }
+
+    .ev-bulk-download-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .ev-bulk-clear-btn {
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .ev-split-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+      padding: 12px;
+      border-radius: 12px;
+      background: var(--content-panel-soft);
+      border: 1px solid var(--content-line-strong);
+      font-size: 12.5px;
+    }
+
+    .ev-split-meta-item small {
+      display: block;
+      font-size: 11px;
+      color: var(--content-muted);
+      margin-bottom: 2px;
+    }
+
+    .ev-split-meta-item strong {
+      color: var(--content-text);
+      word-break: break-word;
+    }
+
+    .split-number-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 6px;
+      max-height: 220px;
+      overflow-y: auto;
+      padding: 10px;
+      border-radius: 12px;
+      background: var(--content-panel-soft);
+      border: 1px solid var(--content-line-strong);
+    }
+
+    .split-number-chip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--content-line-strong);
+      background: var(--content-panel);
+      color: var(--content-text);
+      font-size: 11.5px;
+      font-family: Consolas, monospace;
+      cursor: pointer;
+      user-select: none;
+      text-align: left;
+      transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+    }
+
+    .split-number-chip:hover {
+      border-color: #f59e0b;
+    }
+
+    .split-number-chip .chip-idx {
+      font-size: 10px;
+      color: var(--content-muted);
+      font-family: inherit;
+    }
+
+    .split-number-chip.is-in-range {
+      background: rgba(245, 158, 11, 0.18);
+      border-color: rgba(245, 158, 11, 0.7);
+      color: #b45309;
+      font-weight: 700;
+    }
+
+    [data-theme="dark"] .split-number-chip.is-in-range {
+      color: #fcd34d;
+    }
+
+    .split-number-chip.is-endpoint {
+      background: #f59e0b;
+      border-color: #d97706;
+      color: #111827;
+      font-weight: 800;
+    }
+
+    .split-number-chip.is-endpoint .chip-idx {
+      color: rgba(17, 24, 39, 0.75);
+    }
+
+    .split-preview-box {
+      border-radius: 12px;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.06);
+      padding: 10px 12px;
+      margin-bottom: 14px;
+    }
+
+    .split-preview-box.is-warning {
+      border-color: rgba(239, 68, 68, 0.4);
+      background: rgba(239, 68, 68, 0.08);
+      color: #dc2626;
+      font-size: 12.5px;
+    }
+
+    .split-preview-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 0;
+      font-size: 12px;
+      border-bottom: 1px dashed var(--content-line-strong);
+      flex-wrap: wrap;
+    }
+
+    .split-preview-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .split-preview-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .split-preview-badge.is-split {
+      background: rgba(245, 158, 11, 0.22);
+      color: #b45309;
+    }
+
+    [data-theme="dark"] .split-preview-badge.is-split {
+      color: #fcd34d;
+    }
+
+    .split-preview-badge.is-remain {
+      background: rgba(16, 185, 129, 0.18);
+      color: #047857;
+    }
+
+    [data-theme="dark"] .split-preview-badge.is-remain {
+      color: #6ee7b7;
+    }
+
+    @media (max-width: 600px) {
+      .ev-split-meta-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
     .record-toolbar {
       display: flex;
       align-items: end;
@@ -3791,7 +4474,7 @@ if ($recordType === 'nameplate') {
   <header class="studio-header">
     <!-- Row 1: Brand & Printer status -->
     <div class="studio-header-top">
-      <a href="view.php?menu=pcb" class="studio-brand">
+      <a href="view.php?menu=monitoring" class="studio-brand">
         <div class="studio-brand-icon">
           <img src="IMG/Print%20Barcode%20Studio.svg" alt="Print Barcode Studio" class="studio-brand-icon-img">
         </div>
@@ -3813,6 +4496,7 @@ if ($recordType === 'nameplate') {
 
     <!-- Row 2: Horizontal Navigation Tabs Bar (Full Width Row) -->
     <div class="studio-nav-bar">
+      <a class="studio-nav-tab <?= ($menu === 'monitoring') ? 'active' : '' ?>" href="view.php?menu=monitoring"><?= ($menu === 'monitoring') ? '<span class="studio-nav-tab-dot" aria-hidden="true"></span>' : '' ?>Monitoring Range</a>
       <a class="studio-nav-tab <?= ($menu === 'pcb') ? 'active' : '' ?>" href="view.php?menu=pcb">Print PCB Barcode</a>
       <a class="studio-nav-tab <?= ($menu === 'ev_charger') ? 'active' : '' ?>" href="view.php?menu=ev_charger">EV Charge</a>
       <a class="studio-nav-tab <?= ($menu === 'ev_charger_sn') ? 'active' : '' ?>" href="view.php?menu=ev_charger_sn">Print SN EV Charge</a>
@@ -3838,7 +4522,9 @@ if ($recordType === 'nameplate') {
   </header>
   <div class="app-shell studio-app-shell">
     <main class="main-content studio-main-wrap">
-<?php if ($menu === 'pcb' || $menu === 'ev_charger'): ?>
+<?php if ($menu === 'monitoring'): ?>
+      <?php include __DIR__ . '/monitoring_range_page.php'; ?>
+<?php elseif ($menu === 'pcb' || $menu === 'ev_charger'): ?>
         <?php
           // Prepare display data for Preview grid
           $displayList = [];
@@ -5016,8 +5702,14 @@ if ($recordType === 'nameplate') {
       <?php elseif ($menu === 'record'): ?>
         <div class="topbar">
           <h1>Record Print</h1>
-          <p>Pilih jenis record yang ingin dilihat: PCB atau Nameplate.</p>
+          <p>Pilih jenis record yang ingin dilihat: PCB, Nameplate, atau EV Charger (Admin dapat edit No. Work Order &amp; split nomor khusus EV Charger).</p>
         </div>
+
+        <?php if (!empty($recordMsg)): ?>
+          <div class="status-msg" style="margin-bottom: 18px; font-weight: 600; padding: 14px 18px; <?= ($recordMsg['type'] ?? '') === 'error' ? 'border-color: #ef4444; color: #b91c1c; background: rgba(239, 68, 68, 0.08);' : 'border-color: #10b981; color: #047857; background: rgba(16, 185, 129, 0.08);' ?>">
+            <?= ($recordMsg['type'] ?? '') === 'error' ? '&#9888; ' : '&#10004; ' ?><?= htmlspecialchars((string) ($recordMsg['text'] ?? '')) ?>
+          </div>
+        <?php endif; ?>
 
         <!-- CARD DOWNLOAD RECORD EXCEL (20 BATCH / RANGE) -->
         <div class="card" style="border: 1px solid rgba(16, 185, 129, 0.35); background: linear-gradient(135deg, rgba(16, 185, 129, 0.05) 0%, rgba(18, 57, 104, 0.08) 100%);">
@@ -5072,10 +5764,23 @@ if ($recordType === 'nameplate') {
                   </div>
                   <button type="button" id="recordDateClear" class="record-date-clear">Reset</button>
                 </div>
+                <?php if ($recordType === 'ev_charger'): ?>
+                  <div class="ev-bulk-actions">
+                    <button type="button" id="evClearSelectedBtn" class="ev-bulk-clear-btn" style="display: none;">Batal Pilih</button>
+                    <button type="button" id="evDownloadSelectedBtn" class="ev-bulk-download-btn" disabled>
+                      &#128229; Download Terpilih (<span id="evSelectedCount">0</span>)
+                    </button>
+                  </div>
+                <?php endif; ?>
               </div>
               <table class="record-table">
                 <thead>
                   <tr>
+                    <?php if ($recordType === 'ev_charger'): ?>
+                      <th class="ev-check-col">
+                        <input type="checkbox" id="evSelectAllVisible" title="Pilih semua baris di halaman ini">
+                      </th>
+                    <?php endif; ?>
                     <th>Record Batch</th>
                     <?php if ($recordType === 'ev_charger'): ?>
                       <th>No. Work Order</th>
@@ -5083,17 +5788,44 @@ if ($recordType === 'nameplate') {
                     <th>Tanggal Print</th>
                     <th>Nomor Awal</th>
                     <th>Nomor Akhir</th>
+                    <th style="text-align: center; white-space: nowrap;">Quantity</th>
                     <th>User</th>
+                    <?php if ($recordType === 'ev_charger'): ?>
+                      <th style="width: 210px; text-align: center;">Aksi</th>
+                    <?php endif; ?>
                   </tr>
                 </thead>
                 <tbody>
                   <?php foreach ($activeRecordRows as $recordItem): ?>
+                    <?php
+                    $evRecId = (int) ($recordItem['id'] ?? 0);
+                    $rawQty = $recordItem['quantity'] ?? null;
+                    $recordQtyDisplay = ($rawQty !== null && $rawQty !== '')
+                        ? number_format((float) $rawQty, 0, ',', '.')
+                        : '-';
+                    $isSingleEvRow = ($recordType === 'ev_charger') && (trim((string) ($recordItem['start_number'] ?? '')) === trim((string) ($recordItem['end_number'] ?? '')));
+                    $evRowPayload = $recordType === 'ev_charger' ? [
+                        'id' => $evRecId,
+                        'nama_batch' => (string) ($recordItem['nama_batch'] ?? ''),
+                        'wo' => (string) ($recordItem['wo'] ?? ''),
+                        'manual_wo' => (string) ($recordItem['manual_wo'] ?? ''),
+                        'printed_at' => !empty($recordItem['printed_at']) ? date('Y-m-d H:i:s', strtotime($recordItem['printed_at'])) : '',
+                        'start_number' => trim((string) ($recordItem['start_number'] ?? '')),
+                        'end_number' => trim((string) ($recordItem['end_number'] ?? '')),
+                        'username' => (string) ($recordItem['username'] ?? '-')
+                    ] : null;
+                    ?>
                     <tr
                       data-printed-date="<?= htmlspecialchars(date('Y-m-d', strtotime($recordItem['printed_at']))) ?>"
                       data-start-number="<?= htmlspecialchars($recordItem['start_number']) ?>"
                       data-end-number="<?= htmlspecialchars($recordItem['end_number']) ?>"
                       data-manual-wo="<?= htmlspecialchars($recordItem['manual_wo'] ?? '') ?>"
                     >
+                      <?php if ($recordType === 'ev_charger'): ?>
+                        <td class="ev-check-col">
+                          <input type="checkbox" class="ev-row-check" value="<?= $evRecId ?>" aria-label="Pilih record <?= $evRecId ?>">
+                        </td>
+                      <?php endif; ?>
                       <td><?= htmlspecialchars($recordItem['nama_batch']) ?></td>
                       <?php if ($recordType === 'ev_charger'): ?>
                         <td><?= htmlspecialchars(($recordItem['manual_wo'] ?? '') !== '' ? $recordItem['manual_wo'] : '-') ?></td>
@@ -5101,7 +5833,33 @@ if ($recordType === 'nameplate') {
                       <td><?= htmlspecialchars(date('Y-m-d H:i:s', strtotime($recordItem['printed_at']))) ?></td>
                       <td><?= htmlspecialchars($recordItem['start_number']) ?></td>
                       <td><?= htmlspecialchars($recordItem['end_number']) ?></td>
+                      <td style="text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600;"><?= htmlspecialchars($recordQtyDisplay) ?></td>
                       <td><?= htmlspecialchars($recordItem['username'] ?? '-') ?></td>
+                      <?php if ($recordType === 'ev_charger'): ?>
+                        <td style="text-align: center;">
+                          <div class="record-action-group">
+                            <a
+                              href="export_ev_printed_range.php?ids=<?= $evRecId ?>"
+                              class="record-action-btn record-btn-download"
+                              title="Download Excel record ini saja"
+                            >Download</a>
+                            <?php if (($_SESSION['role'] ?? '') === 'admin'): ?>
+                              <button
+                                type="button"
+                                class="record-action-btn record-btn-edit"
+                                onclick='openEvEditWoModal(<?= htmlspecialchars(json_encode($evRowPayload, JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') ?>)'
+                                title="Edit No. Work Order"
+                              >Edit WO</button>
+                              <button
+                                type="button"
+                                class="record-action-btn record-btn-split"
+                                onclick='openEvSplitModal(<?= htmlspecialchars(json_encode($evRowPayload, JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') ?>)'
+                                <?= $isSingleEvRow ? 'disabled title="Hanya 1 nomor, tidak dapat di-split"' : 'title="Split range nomor record ini"' ?>
+                              >Split</button>
+                            <?php endif; ?>
+                          </div>
+                        </td>
+                      <?php endif; ?>
                     </tr>
                   <?php endforeach; ?>
                 </tbody>
@@ -5277,9 +6035,533 @@ if ($recordType === 'nameplate') {
                   applySearch(true);
                 })();
               </script>
+              <?php if ($recordType === 'ev_charger'): ?>
+                <script>
+                  (function () {
+                    var selectAll = document.getElementById("evSelectAllVisible");
+                    var downloadBtn = document.getElementById("evDownloadSelectedBtn");
+                    var clearBtn = document.getElementById("evClearSelectedBtn");
+                    var countEl = document.getElementById("evSelectedCount");
+                    var table = document.querySelector(".record-table");
+                    if (!table || !downloadBtn) return;
+
+                    function getAllChecks() {
+                      return Array.prototype.slice.call(table.querySelectorAll(".ev-row-check"));
+                    }
+                    function getVisibleChecks() {
+                      return getAllChecks().filter(function (cb) {
+                        var tr = cb.closest("tr");
+                        return tr && tr.style.display !== "none";
+                      });
+                    }
+                    function getSelectedIds() {
+                      return getAllChecks().filter(function (cb) { return cb.checked && Number(cb.value) > 0; }).map(function (cb) { return cb.value; });
+                    }
+                    function syncUi() {
+                      var selectedIds = getSelectedIds();
+                      var total = selectedIds.length;
+                      if (countEl) countEl.textContent = String(total);
+                      downloadBtn.disabled = total === 0;
+                      if (clearBtn) clearBtn.style.display = total > 0 ? "" : "none";
+
+                      if (selectAll) {
+                        var vis = getVisibleChecks();
+                        if (vis.length === 0) {
+                          selectAll.checked = false;
+                          selectAll.indeterminate = false;
+                          selectAll.disabled = true;
+                        } else {
+                          selectAll.disabled = false;
+                          var visChecked = vis.filter(function (cb) { return cb.checked; }).length;
+                          selectAll.checked = visChecked === vis.length;
+                          selectAll.indeterminate = visChecked > 0 && visChecked < vis.length;
+                        }
+                      }
+                    }
+
+                    table.addEventListener("change", function (event) {
+                      if (event.target && event.target.classList.contains("ev-row-check")) {
+                        syncUi();
+                      }
+                    });
+                    if (selectAll) {
+                      selectAll.addEventListener("change", function () {
+                        var targetState = selectAll.checked;
+                        getVisibleChecks().forEach(function (cb) {
+                          cb.checked = targetState;
+                        });
+                        syncUi();
+                      });
+                    }
+                    if (clearBtn) {
+                      clearBtn.addEventListener("click", function () {
+                        getAllChecks().forEach(function (cb) { cb.checked = false; });
+                        syncUi();
+                      });
+                    }
+                    downloadBtn.addEventListener("click", function () {
+                      var ids = getSelectedIds();
+                      if (ids.length === 0) return;
+                      window.location.href = "export_ev_printed_range.php?ids=" + encodeURIComponent(ids.join(","));
+                    });
+
+                    ["recordPrevPage", "recordNextPage", "recordJumpBtn", "recordDateClear"].forEach(function (id) {
+                      var el = document.getElementById(id);
+                      if (el) el.addEventListener("click", function () { setTimeout(syncUi, 0); });
+                    });
+                    ["recordNumberSearch", "recordDateFilter"].forEach(function (id) {
+                      var el = document.getElementById(id);
+                      if (el) {
+                        el.addEventListener("input", function () { setTimeout(syncUi, 0); });
+                        el.addEventListener("change", function () { setTimeout(syncUi, 0); });
+                      }
+                    });
+                    syncUi();
+                  })();
+                </script>
+              <?php endif; ?>
             <?php endif; ?>
           </div>
         </div>
+
+        <?php if ($recordType === 'ev_charger' && ($_SESSION['role'] ?? '') === 'admin'): ?>
+          <!-- MODAL EDIT NO. WORK ORDER RECORD EV CHARGER -->
+          <div id="evEditWoModal" class="modal" style="display: none; z-index: 10000;">
+            <div class="modal-content" style="max-width: 460px; width: 92%; margin: 8% auto; text-align: left; box-sizing: border-box;">
+              <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--content-line-strong); padding-bottom: 10px; margin-bottom: 14px;">
+                <h3 style="margin: 0; font-size: 16px; color: var(--content-text);">Edit No. Work Order (EV Charger)</h3>
+                <button type="button" onclick="closeEvEditWoModal()" style="background: none; border: none; color: var(--content-muted); font-size: 20px; cursor: pointer; line-height: 1;">&times;</button>
+              </div>
+              <form method="POST" id="evEditWoForm" style="margin: 0;">
+                <input type="hidden" name="edit_ev_record_wo" value="1">
+                <input type="hidden" name="record_id" id="evEditWoRecordId" value="">
+                <div class="ev-split-meta-grid">
+                  <div class="ev-split-meta-item">
+                    <small>Record Batch</small>
+                    <strong id="evEditWoBatch">-</strong>
+                  </div>
+                  <div class="ev-split-meta-item">
+                    <small>Tanggal Print</small>
+                    <strong id="evEditWoDate">-</strong>
+                  </div>
+                  <div class="ev-split-meta-item" style="grid-column: 1 / -1;">
+                    <small>Range Nomor</small>
+                    <strong id="evEditWoRange" style="font-family: Consolas, monospace;">-</strong>
+                  </div>
+                </div>
+                <div style="margin-bottom: 16px;">
+                  <label for="evEditWoInput" style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px;">No. Work Order</label>
+                  <input
+                    type="text"
+                    id="evEditWoInput"
+                    name="manual_wo"
+                    maxlength="100"
+                    placeholder="Masukkan No. Work Order (kosongkan untuk '-')"
+                    style="width: 100%; box-sizing: border-box; margin-bottom: 4px;"
+                  >
+                  <small style="color: var(--content-muted); font-size: 11px;">Perubahan ini hanya memperbarui No. Work Order pada baris record yang dipilih.</small>
+                </div>
+                <div class="modal-actions" style="justify-content: flex-end; gap: 8px; margin-top: 0;">
+                  <button type="button" onclick="closeEvEditWoModal()">Batal</button>
+                  <button type="submit" name="edit_ev_record_wo" class="primary" id="evEditWoSubmitBtn">Simpan No. WO</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- MODAL SPLIT NOMOR RECORD EV CHARGER -->
+          <div id="evSplitRecordModal" class="modal" style="display: none; z-index: 10000;">
+            <div class="modal-content" style="max-width: 720px; width: 94%; margin: 4% auto; text-align: left; box-sizing: border-box; max-height: 90vh; overflow-y: auto;">
+              <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--content-line-strong); padding-bottom: 10px; margin-bottom: 14px;">
+                <h3 style="margin: 0; font-size: 16px; color: var(--content-text);">Split Nomor Record EV Charger</h3>
+                <button type="button" onclick="closeEvSplitModal()" style="background: none; border: none; color: var(--content-muted); font-size: 20px; cursor: pointer; line-height: 1;">&times;</button>
+              </div>
+
+              <div class="ev-split-meta-grid">
+                <div class="ev-split-meta-item">
+                  <small>Record Batch</small>
+                  <strong id="evSplitBatch">-</strong>
+                </div>
+                <div class="ev-split-meta-item">
+                  <small>Tanggal Print (Tetap Sama)</small>
+                  <strong id="evSplitDate">-</strong>
+                </div>
+                <div class="ev-split-meta-item">
+                  <small>No. Work Order Asal</small>
+                  <strong id="evSplitOrigWo">-</strong>
+                </div>
+                <div class="ev-split-meta-item">
+                  <small>Range Nomor Asal</small>
+                  <strong id="evSplitOrigRange" style="font-family: Consolas, monospace;">-</strong>
+                </div>
+              </div>
+
+              <div id="evSplitLoading" style="display: none; padding: 18px; text-align: center; color: var(--content-muted); font-size: 13px;">
+                Memuat daftar nomor dalam range...
+              </div>
+              <div id="evSplitError" class="split-preview-box is-warning" style="display: none;"></div>
+
+              <form method="POST" id="evSplitForm" style="margin: 0; display: none;">
+                <input type="hidden" name="split_ev_record" value="1">
+                <input type="hidden" name="record_id" id="evSplitRecordId" value="">
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px;">
+                  <div>
+                    <label for="evSplitStartSelect" style="display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px;">Dari Nomor (Awal Split)</label>
+                    <select id="evSplitStartSelect" name="split_start" data-enhanced-select="1" style="width: 100%; height: 38px; box-sizing: border-box; margin-bottom: 0; font-family: Consolas, monospace; font-size: 12.5px;"></select>
+                  </div>
+                  <div>
+                    <label for="evSplitEndSelect" style="display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px;">Sampai Nomor (Akhir Split)</label>
+                    <select id="evSplitEndSelect" name="split_end" data-enhanced-select="1" style="width: 100%; height: 38px; box-sizing: border-box; margin-bottom: 0; font-family: Consolas, monospace; font-size: 12.5px;"></select>
+                  </div>
+                </div>
+
+                <div style="margin-bottom: 12px;">
+                  <label for="evSplitManualWoInput" style="display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px;">No. Work Order (Hasil Split)</label>
+                  <input
+                    type="text"
+                    id="evSplitManualWoInput"
+                    name="split_manual_wo"
+                    maxlength="100"
+                    placeholder="Isi No. Work Order untuk range yang di-split (opsional)"
+                    style="width: 100%; box-sizing: border-box; margin-bottom: 4px;"
+                  >
+                  <small style="color: var(--content-muted); font-size: 11px;">Nomor sisa akan tetap menggunakan No. Work Order asal. Tanggal print semua hasil split otomatis sama dengan tanggal print sebelumnya.</small>
+                </div>
+
+                <div style="margin-bottom: 12px;">
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap;">
+                    <label style="margin: 0; font-size: 12.5px; font-weight: 600;">Daftar Nomor dalam Range (<span id="evSplitTotalCount">0</span> nomor)</label>
+                    <input
+                      type="text"
+                      id="evSplitFilterInput"
+                      placeholder="Filter nomor..."
+                      style="width: 180px; height: 30px; font-size: 12px; padding: 0 10px; margin-bottom: 0; box-sizing: border-box;"
+                    >
+                  </div>
+                  <div style="font-size: 11.5px; color: var(--content-muted); margin-bottom: 6px;">
+                    Klik nomor pertama untuk menentukan awal, klik nomor kedua untuk menentukan akhir split (otomatis menyorot range).
+                  </div>
+                  <div id="evSplitNumberList" class="split-number-list"></div>
+                </div>
+
+                <div style="margin-bottom: 14px;">
+                  <label style="display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 6px;">Preview Hasil Split</label>
+                  <div id="evSplitPreview" class="split-preview-box"></div>
+                </div>
+
+                <div class="modal-actions" style="justify-content: flex-end; gap: 8px; border-top: 1px solid var(--content-line-strong); padding-top: 12px; margin-top: 0;">
+                  <button type="button" onclick="closeEvSplitModal()">Batal</button>
+                  <button type="submit" name="split_ev_record" class="primary" id="evSplitSubmitBtn" style="background: #d97706; border-color: #d97706; color: #fff;">Proses Split Nomor</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <script>
+            (function () {
+              var editModal = document.getElementById("evEditWoModal");
+              var splitModal = document.getElementById("evSplitRecordModal");
+              var splitLoading = document.getElementById("evSplitLoading");
+              var splitError = document.getElementById("evSplitError");
+              var splitForm = document.getElementById("evSplitForm");
+              var splitStartSel = document.getElementById("evSplitStartSelect");
+              var splitEndSel = document.getElementById("evSplitEndSelect");
+              var splitWoInput = document.getElementById("evSplitManualWoInput");
+              var splitFilterInput = document.getElementById("evSplitFilterInput");
+              var splitListEl = document.getElementById("evSplitNumberList");
+              var splitPreviewEl = document.getElementById("evSplitPreview");
+              var splitSubmitBtn = document.getElementById("evSplitSubmitBtn");
+              var splitTotalCountEl = document.getElementById("evSplitTotalCount");
+
+              var currentNumbers = [];
+              var currentRecord = null;
+              var clickAnchor = null;
+
+              function escapeHtml(text) {
+                return String(text || "")
+                  .replace(/&/g, "&amp;")
+                  .replace(/</g, "&lt;")
+                  .replace(/>/g, "&gt;")
+                  .replace(/"/g, "&quot;")
+                  .replace(/'/g, "&#39;");
+              }
+
+              window.openEvEditWoModal = function (rec) {
+                if (!editModal || !rec) return;
+                document.getElementById("evEditWoRecordId").value = rec.id || "";
+                document.getElementById("evEditWoBatch").textContent = rec.nama_batch || "-";
+                document.getElementById("evEditWoDate").textContent = rec.printed_at || "-";
+                document.getElementById("evEditWoRange").textContent = (rec.start_number || "-") + " s/d " + (rec.end_number || "-");
+                var woInput = document.getElementById("evEditWoInput");
+                if (woInput) {
+                  woInput.value = rec.manual_wo || "";
+                }
+                editModal.style.display = "block";
+                if (woInput) {
+                  setTimeout(function () { woInput.focus(); woInput.select(); }, 50);
+                }
+              };
+
+              window.closeEvEditWoModal = function () {
+                if (editModal) editModal.style.display = "none";
+              };
+
+              function renderSplitListAndPreview() {
+                if (!splitStartSel || !splitEndSel || !splitListEl || !splitPreviewEl) return;
+                var total = currentNumbers.length;
+                if (total === 0) return;
+
+                var startIdx = currentNumbers.indexOf(splitStartSel.value);
+                var endIdx = currentNumbers.indexOf(splitEndSel.value);
+                var filterVal = (splitFilterInput ? splitFilterInput.value : "").replace(/\s+/g, "").toLowerCase();
+
+                var chips = splitListEl.querySelectorAll(".split-number-chip");
+                chips.forEach(function (chip) {
+                  var idx = parseInt(chip.dataset.idx, 10);
+                  var numText = chip.dataset.nomor || "";
+                  var normalized = numText.replace(/\s+/g, "").toLowerCase();
+                  chip.style.display = (filterVal === "" || normalized.indexOf(filterVal) !== -1) ? "" : "none";
+
+                  chip.classList.remove("is-in-range", "is-endpoint");
+                  if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx && idx >= startIdx && idx <= endIdx) {
+                    chip.classList.add("is-in-range");
+                    if (idx === startIdx || idx === endIdx) {
+                      chip.classList.add("is-endpoint");
+                    }
+                  }
+                });
+
+                var origWoDisplay = (currentRecord && currentRecord.manual_wo) ? currentRecord.manual_wo : "-";
+                var newWoVal = splitWoInput ? splitWoInput.value.trim() : "";
+                var newWoDisplay = newWoVal !== "" ? newWoVal : "-";
+                var dateDisplay = (currentRecord && currentRecord.printed_at_display) ? currentRecord.printed_at_display : ((currentRecord && currentRecord.printed_at) ? currentRecord.printed_at : "-");
+
+                if (startIdx === -1 || endIdx === -1) {
+                  splitPreviewEl.className = "split-preview-box is-warning";
+                  splitPreviewEl.innerHTML = "Pilih nomor awal dan nomor akhir split yang valid.";
+                  if (splitSubmitBtn) splitSubmitBtn.disabled = true;
+                  return;
+                }
+                if (startIdx > endIdx) {
+                  splitPreviewEl.className = "split-preview-box is-warning";
+                  splitPreviewEl.innerHTML = "Nomor akhir split harus berada setelah atau sama dengan nomor awal split.";
+                  if (splitSubmitBtn) splitSubmitBtn.disabled = true;
+                  return;
+                }
+                if (startIdx === 0 && endIdx === total - 1) {
+                  splitPreviewEl.className = "split-preview-box is-warning";
+                  splitPreviewEl.innerHTML = "Anda memilih seluruh range nomor. Pilih sebagian nomor saja untuk split, atau gunakan tombol <strong>Edit WO</strong> jika hanya ingin mengubah No. Work Order.";
+                  if (splitSubmitBtn) splitSubmitBtn.disabled = true;
+                  return;
+                }
+
+                var segments = [];
+                if (startIdx > 0) {
+                  segments.push({
+                    type: "remain",
+                    label: "Sisa",
+                    start: currentNumbers[0],
+                    end: currentNumbers[startIdx - 1],
+                    count: startIdx,
+                    wo: origWoDisplay
+                  });
+                }
+                segments.push({
+                  type: "split",
+                  label: "Hasil Split",
+                  start: currentNumbers[startIdx],
+                  end: currentNumbers[endIdx],
+                  count: (endIdx - startIdx + 1),
+                  wo: newWoDisplay
+                });
+                if (endIdx < total - 1) {
+                  segments.push({
+                    type: "remain",
+                    label: "Sisa",
+                    start: currentNumbers[endIdx + 1],
+                    end: currentNumbers[total - 1],
+                    count: (total - 1 - endIdx),
+                    wo: origWoDisplay
+                  });
+                }
+
+                var html = "";
+                segments.forEach(function (seg) {
+                  var badgeCls = seg.type === "split" ? "is-split" : "is-remain";
+                  html += '<div class="split-preview-row">'
+                    + '<div>'
+                    + '<span class="split-preview-badge ' + badgeCls + '">' + escapeHtml(seg.label) + '</span> '
+                    + '<strong style="font-family: Consolas, monospace;">' + escapeHtml(seg.start) + ' &mdash; ' + escapeHtml(seg.end) + '</strong> '
+                    + '<span style="color: var(--content-muted);">(' + seg.count + ' nomor)</span>'
+                    + '</div>'
+                    + '<div style="text-align: right; color: var(--content-muted);">'
+                    + 'WO: <strong style="color: var(--content-text);">' + escapeHtml(seg.wo) + '</strong>'
+                    + ' &bull; Tgl: ' + escapeHtml(dateDisplay)
+                    + '</div>'
+                    + '</div>';
+                });
+                splitPreviewEl.className = "split-preview-box";
+                splitPreviewEl.innerHTML = html;
+                if (splitSubmitBtn) splitSubmitBtn.disabled = false;
+              }
+
+              function populateSplitUi(rec, numbers) {
+                currentRecord = rec;
+                currentNumbers = numbers;
+                clickAnchor = null;
+
+                document.getElementById("evSplitRecordId").value = rec.id || "";
+                document.getElementById("evSplitBatch").textContent = rec.nama_batch || "-";
+                document.getElementById("evSplitDate").textContent = rec.printed_at_display || rec.printed_at || "-";
+                document.getElementById("evSplitOrigWo").textContent = rec.manual_wo ? rec.manual_wo : "-";
+                document.getElementById("evSplitOrigRange").textContent = (rec.start_number || "-") + " s/d " + (rec.end_number || "-") + " (" + numbers.length + " nomor)";
+                if (splitTotalCountEl) splitTotalCountEl.textContent = String(numbers.length);
+                if (splitWoInput) splitWoInput.value = rec.manual_wo || "";
+                if (splitFilterInput) splitFilterInput.value = "";
+
+                if (numbers.length < 2) {
+                  splitForm.style.display = "none";
+                  splitError.style.display = "block";
+                  splitError.innerHTML = "Record ini hanya berisi 1 nomor atau daftar range tidak tersedia sehingga tidak dapat di-split.";
+                  return;
+                }
+
+                splitStartSel.innerHTML = "";
+                splitEndSel.innerHTML = "";
+                splitListEl.innerHTML = "";
+
+                var fragList = document.createDocumentFragment();
+                var fragStart = document.createDocumentFragment();
+                var fragEnd = document.createDocumentFragment();
+
+                numbers.forEach(function (num, idx) {
+                  var label = "#" + (idx + 1) + " - " + num;
+                  var optS = document.createElement("option");
+                  optS.value = num;
+                  optS.textContent = label;
+                  fragStart.appendChild(optS);
+
+                  var optE = document.createElement("option");
+                  optE.value = num;
+                  optE.textContent = label;
+                  fragEnd.appendChild(optE);
+
+                  var chip = document.createElement("button");
+                  chip.type = "button";
+                  chip.className = "split-number-chip";
+                  chip.dataset.idx = String(idx);
+                  chip.dataset.nomor = num;
+                  chip.innerHTML = '<span class="chip-idx">#' + (idx + 1) + '</span><span>' + escapeHtml(num) + '</span>';
+                  chip.addEventListener("click", function () {
+                    if (clickAnchor === null) {
+                      clickAnchor = idx;
+                      splitStartSel.value = numbers[idx];
+                      splitEndSel.value = numbers[idx];
+                    } else {
+                      var a = Math.min(clickAnchor, idx);
+                      var b = Math.max(clickAnchor, idx);
+                      splitStartSel.value = numbers[a];
+                      splitEndSel.value = numbers[b];
+                      clickAnchor = null;
+                    }
+                    renderSplitListAndPreview();
+                  });
+                  fragList.appendChild(chip);
+                });
+
+                splitStartSel.appendChild(fragStart);
+                splitEndSel.appendChild(fragEnd);
+                splitListEl.appendChild(fragList);
+
+                // Default selection: first half so preview is immediately visible and valid
+                var defaultEndIdx = Math.max(0, Math.min(numbers.length - 2, Math.floor(numbers.length / 2) - 1));
+                splitStartSel.value = numbers[0];
+                splitEndSel.value = numbers[defaultEndIdx];
+
+                splitError.style.display = "none";
+                splitForm.style.display = "block";
+                renderSplitListAndPreview();
+              }
+
+              window.openEvSplitModal = function (rec) {
+                if (!splitModal || !rec || !rec.id) return;
+                currentRecord = rec;
+                currentNumbers = [];
+                document.getElementById("evSplitBatch").textContent = rec.nama_batch || "-";
+                document.getElementById("evSplitDate").textContent = rec.printed_at || "-";
+                document.getElementById("evSplitOrigWo").textContent = rec.manual_wo ? rec.manual_wo : "-";
+                document.getElementById("evSplitOrigRange").textContent = (rec.start_number || "-") + " s/d " + (rec.end_number || "-");
+                splitForm.style.display = "none";
+                splitError.style.display = "none";
+                splitLoading.style.display = "block";
+                splitModal.style.display = "block";
+
+                fetch("view.php?action=get_ev_record_numbers&record_id=" + encodeURIComponent(rec.id), {
+                  credentials: "same-origin"
+                })
+                  .then(function (resp) { return resp.json(); })
+                  .then(function (data) {
+                    splitLoading.style.display = "none";
+                    if (!data || !data.success) {
+                      splitError.style.display = "block";
+                      splitError.textContent = (data && data.error) ? data.error : "Gagal memuat daftar nomor record.";
+                      return;
+                    }
+                    populateSplitUi(data.record, Array.isArray(data.numbers) ? data.numbers : []);
+                  })
+                  .catch(function () {
+                    splitLoading.style.display = "none";
+                    splitError.style.display = "block";
+                    splitError.textContent = "Terjadi kesalahan saat memuat daftar nomor record.";
+                  });
+              };
+
+              window.closeEvSplitModal = function () {
+                if (splitModal) splitModal.style.display = "none";
+              };
+
+              if (splitStartSel) {
+                splitStartSel.addEventListener("change", function () {
+                  clickAnchor = null;
+                  renderSplitListAndPreview();
+                });
+              }
+              if (splitEndSel) {
+                splitEndSel.addEventListener("change", function () {
+                  clickAnchor = null;
+                  renderSplitListAndPreview();
+                });
+              }
+              if (splitWoInput) {
+                splitWoInput.addEventListener("input", renderSplitListAndPreview);
+              }
+              if (splitFilterInput) {
+                splitFilterInput.addEventListener("input", renderSplitListAndPreview);
+              }
+              if (splitForm) {
+                splitForm.addEventListener("submit", function () {
+                  if (splitSubmitBtn) {
+                    setTimeout(function () {
+                      splitSubmitBtn.disabled = true;
+                      splitSubmitBtn.textContent = "Memproses...";
+                    }, 0);
+                  }
+                });
+              }
+              window.addEventListener("click", function (event) {
+                if (event.target === editModal) closeEvEditWoModal();
+                if (event.target === splitModal) closeEvSplitModal();
+              });
+              window.addEventListener("keydown", function (event) {
+                if (event.key === "Escape") {
+                  if (editModal && editModal.style.display === "block") closeEvEditWoModal();
+                  if (splitModal && splitModal.style.display === "block") closeEvSplitModal();
+                }
+              });
+            })();
+          </script>
+        <?php endif; ?>
       <?php elseif ($menu === 'custom'): ?>
         <div class="topbar">
           <h1>Custom Print</h1>
@@ -6210,8 +7492,8 @@ if ($recordType === 'nameplate') {
             height: 7px;
             margin-top: -0.4px;
             font-family: Calibri, Arial, sans-serif;
-            font-size: 6.8px;
-            font-weight: 800;
+            font-size: 7px;
+            font-weight: 1000;
             letter-spacing: 0.01em;
             display: block;
           }
@@ -7131,7 +8413,7 @@ if ($recordType === 'nameplate') {
       w.document.write('<script src="JS2/JsBarcode.all.min.js"><\/script>');
       w.document.write('<script src="JS2/qrcode-generator.min.js"><\/script>');
       w.document.write('<script src="JS2/qrcode-offline.js"><\/script>');
-      w.document.write('<script src="JS2/text-hd-offline.js"><\/script>');
+      w.document.write('<script src="JS2/text-hd-offline.js?v=<?= file_exists(__DIR__ . '/JS2/text-hd-offline.js') ? filemtime(__DIR__ . '/JS2/text-hd-offline.js') : time() ?>"><\/script>');
       w.document.write('<script>');
       w.document.write('(function(){');
       

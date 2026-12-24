@@ -69,7 +69,11 @@
     var preserve = align === "right" ? "xMaxYMid meet" : (align === "center" ? "xMidYMid meet" : "xMinYMid meet");
     var x = align === "right" ? viewWidth - paddingX : (align === "center" ? viewWidth / 2 : paddingX);
     var y = Math.max(fontSize * 0.88, fontSize);
-    var strokeWidth = Math.max(fontSize * 0.045, 0.55).toFixed(2);
+    var customStroke = parsePx(target.getAttribute("data-stroke-width"), NaN);
+    var strokeWidth = (isFinite(customStroke) && customStroke >= 0
+      ? customStroke
+      : Math.max(fontSize * 0.045, 0.55)
+    ).toFixed(2);
     var fontFamily = escapeXml(styles.fontFamily || "Arial, sans-serif");
     var fontWeight = escapeXml(styles.fontWeight || "700");
 

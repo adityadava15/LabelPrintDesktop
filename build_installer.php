@@ -91,12 +91,15 @@ $essentialFiles = [
     'mode_select.php',
     'export_record_excel.php',
     'export_record_modal.php',
+    'export_ev_printed_range.php',
     'loading-swirling.css',
     'loading-swirling.php',
     'Login1.php',
     'Logout1.php',
     'Register1.php',
     'machine_id_page.php',
+    'monitoring_range_page.php',
+    'api_monitoring_range.php',
     'view.php',
     'userview.php',
     'api_printers.php',
@@ -117,10 +120,30 @@ $essentialFiles = [
 
 $essentialDirs = ['CSS', 'JS', 'JS2', 'IMG', 'php'];
 
+// File/folder PHP yang tidak diaktifkan di php.ini & tools CLI yang tidak dipakai aplikasi
+// Mengecualikan file mati (~37 MB, seperti icudt64.dll 26 MB) membuat installer jauh lebih kecil & cepat di-copy/load dari flashdisk
+$unusedPhpNames = array_flip([
+    'icudt64.dll', 'icuin64.dll', 'icuuc64.dll', 'icuio64.dll',
+    'glib-2.dll', 'gmodule-2.dll', 'libenchant.dll', 'libsodium.dll', 'libsasl.dll',
+    'phpdbg.exe', 'php7phpdbg.dll', 'deplister.exe', 'php7apache2_4.dll', 'php-cgi.exe', 'php-win.exe',
+    'php_intl.dll', 'php_imap.dll', 'php_sqlite3.dll', 'php_tidy.dll', 'php_opcache.dll',
+    'php_snmp.dll', 'php_gmp.dll', 'php_xsl.dll', 'php_soap.dll', 'php_ldap.dll',
+    'php_oci8_12c.dll', 'php_dba.dll', 'php_com_dotnet.dll', 'php_xmlrpc.dll',
+    'php_interbase.dll', 'php_sockets.dll', 'php_sodium.dll', 'php_odbc.dll',
+    'php_pdo_oci.dll', 'php_pdo_firebird.dll', 'php_pdo_odbc.dll', 'php_enchant.dll',
+    'php_phpdbg_webhelper.dll', 'php_sysvshm.dll', 'php_shmop.dll', 'php_zend_test.dll'
+]);
+$unusedPhpSubdirs = ['php/sasl2/', 'php/lib/'];
+$canSetCompression = method_exists($zip, 'setCompressionName');
+
 foreach ($essentialFiles as $f) {
     $full = $root . DIRECTORY_SEPARATOR . $f;
     if (file_exists($full)) {
-        $zip->addFile($full, str_replace('\\', '/', $f));
+        $entryName = str_replace('\\', '/', $f);
+        $zip->addFile($full, $entryName);
+        if ($canSetCompression) {
+            $zip->setCompressionName($entryName, ZipArchive::CM_DEFLATE, 9);
+        }
     }
 }
 
@@ -145,7 +168,24 @@ foreach ($essentialDirs as $d) {
 
         // ZIP standard strictly requires forward slash for directories
         $zipEntryName = str_replace('\\', '/', $relPath);
+
+        if ($d === 'php') {
+            $skipPhp = false;
+            foreach ($unusedPhpSubdirs as $sub) {
+                if (stripos($zipEntryName, $sub) === 0) {
+                    $skipPhp = true;
+                    break;
+                }
+            }
+            if ($skipPhp || isset($unusedPhpNames[basename($zipEntryName)])) {
+                continue;
+            }
+        }
+
         $zip->addFile($filePath, $zipEntryName);
+        if ($canSetCompression) {
+            $zip->setCompressionName($zipEntryName, ZipArchive::CM_DEFLATE, 9);
+        }
     }
 }
 
@@ -208,7 +248,8 @@ if (file_exists($sevenZip) && file_exists($sfxModule)) {
     if (file_exists($temp7z)) @unlink($temp7z);
 
     $filesToArchive = implode(' ', array_map(function ($f) { return "\"$f\""; }, array_merge($essentialFiles, $essentialDirs)));
-    $cmd7z = "\"$sevenZip\" a -mx9 \"$temp7z\" $filesToArchive -xr!tests -xr!*.bak -xr!*.phpt -xr!*.pdb >nul 2>&1";
+    $extraExcludes = '-xr!php\\sasl2 -xr!php\\lib ' . implode(' ', array_map(function ($name) { return '-xr!' . $name; }, array_keys($unusedPhpNames)));
+    $cmd7z = "\"$sevenZip\" a -mx9 \"$temp7z\" $filesToArchive -xr!tests -xr!*.bak -xr!*.phpt -xr!*.pdb $extraExcludes >nul 2>&1";
     shell_exec($cmd7z);
 
     if (file_exists($temp7z)) {

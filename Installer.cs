@@ -598,7 +598,8 @@ namespace PCBBarcodePrintInstaller
             }
             catch { }
 
-            // 3. Extract embedded payload
+            // 3. Extract embedded payload (baca sekuensial ke RAM dulu agar ekstraksi dari flashdisk USB jauh lebih cepat)
+            worker.ReportProgress(10, "Memuat paket aplikasi ke memori...");
             Assembly asm = Assembly.GetExecutingAssembly();
             using (Stream resStream = asm.GetManifestResourceStream("payload.zip"))
             {
@@ -607,37 +608,48 @@ namespace PCBBarcodePrintInstaller
                     throw new Exception("Resource 'payload.zip' tidak ditemukan di dalam paket installer.");
                 }
 
-                using (ZipArchive archive = new ZipArchive(resStream, ZipArchiveMode.Read))
+                using (MemoryStream memStream = new MemoryStream(resStream.CanSeek ? (int)resStream.Length : 0))
                 {
-                    int total = archive.Entries.Count;
-                    int count = 0;
-                    string actionVerb = isUpdate ? "Memperbarui" : "Mengekstrak";
+                    resStream.CopyTo(memStream);
+                    memStream.Position = 0;
 
-                    foreach (ZipArchiveEntry entry in archive.Entries)
+                    using (ZipArchive archive = new ZipArchive(memStream, ZipArchiveMode.Read))
                     {
-                        string safeRelPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
-                        string destPath = Path.Combine(targetDir, safeRelPath);
+                        int total = archive.Entries.Count;
+                        int count = 0;
+                        int lastReportedProgress = -1;
+                        string actionVerb = isUpdate ? "Memperbarui" : "Mengekstrak";
 
-                        if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\") || string.IsNullOrEmpty(entry.Name))
+                        foreach (ZipArchiveEntry entry in archive.Entries)
                         {
-                            // Directory
-                            Directory.CreateDirectory(destPath);
-                        }
-                        else
-                        {
-                            // File
-                            string parentDir = Path.GetDirectoryName(destPath);
-                            if (!string.IsNullOrEmpty(parentDir) && !Directory.Exists(parentDir))
+                            string safeRelPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                            string destPath = Path.Combine(targetDir, safeRelPath);
+
+                            if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\") || string.IsNullOrEmpty(entry.Name))
                             {
-                                Directory.CreateDirectory(parentDir);
+                                // Directory
+                                Directory.CreateDirectory(destPath);
+                            }
+                            else
+                            {
+                                // File
+                                string parentDir = Path.GetDirectoryName(destPath);
+                                if (!string.IsNullOrEmpty(parentDir) && !Directory.Exists(parentDir))
+                                {
+                                    Directory.CreateDirectory(parentDir);
+                                }
+
+                                entry.ExtractToFile(destPath, true);
                             }
 
-                            entry.ExtractToFile(destPath, true);
+                            count++;
+                            int progress = (int)((count / (float)total) * 78) + 12;
+                            if (progress != lastReportedProgress || count == total)
+                            {
+                                lastReportedProgress = progress;
+                                worker.ReportProgress(progress, actionVerb + " (" + count + "/" + total + "): " + entry.Name);
+                            }
                         }
-
-                        count++;
-                        int progress = (int)((count / (float)total) * 78) + 12;
-                        worker.ReportProgress(progress, actionVerb + " (" + count + "/" + total + "): " + entry.Name);
                     }
                 }
             }
