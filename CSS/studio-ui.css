@@ -656,21 +656,26 @@ body.light-theme .studio-brand-version {
 
 .studio-sheet-paper {
   width: 100% !important;
+  aspect-ratio: 79.95 / 34.03 !important;
   background: #ffffff !important;
   color: #000000 !important;
   border-radius: 7px !important;
-  padding: 14px 18px !important;
+  padding: 6px 8px !important;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.3) !important;
   box-sizing: border-box !important;
   overflow: hidden !important;
+  display: flex !important;
+  align-items: stretch !important;
 }
 
 .studio-sheet-grid {
   display: grid !important;
   grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-  column-gap: 16px !important;
-  row-gap: 10px !important;
+  grid-template-rows: repeat(3, minmax(0, 1fr)) !important;
+  column-gap: 6px !important;
+  row-gap: 2px !important;
   width: 100% !important;
+  height: 100% !important;
   box-sizing: border-box !important;
 }
 
@@ -678,89 +683,104 @@ body.light-theme .studio-brand-version {
   display: flex !important;
   flex-direction: column !important;
   align-items: center !important;
-  justify-content: flex-start !important;
+  justify-content: center !important;
   text-align: center !important;
   min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 4px 6px !important;
   box-sizing: border-box !important;
+  overflow: hidden !important;
 }
 
 .studio-sheet-cell.is-empty {
-  min-height: 54px !important;
+  min-height: 0 !important;
 }
 
 .studio-sheet-svg-wrap {
   width: 100% !important;
+  height: 44% !important;
   display: flex !important;
   justify-content: center !important;
   align-items: center !important;
 }
 
 .studio-sheet-svg-wrap svg {
-  width: 100% !important;
-  max-width: 152px !important;
-  height: 34px !important;
+  width: 96% !important;
+  max-width: 162px !important;
+  height: 100% !important;
   display: block !important;
   shape-rendering: crispEdges !important;
   overflow: visible !important;
 }
 
 .studio-sheet-code {
-  width: 100% !important;
+  width: 96% !important;
+  height: 22% !important;
   font-family: Calibri, "Segoe UI", Arial, sans-serif !important;
   font-size: 11px !important;
   font-weight: 700 !important;
   color: #000000 !important;
-  line-height: 1.15 !important;
-  margin-top: 3px !important;
+  line-height: 1 !important;
+  margin-top: 2px !important;
   white-space: nowrap !important;
   overflow: hidden !important;
-  text-overflow: ellipsis !important;
 }
 
 .studio-sheet-ev-line {
-  width: 100% !important;
+  width: 96% !important;
+  height: 22% !important;
   display: flex !important;
-  align-items: baseline !important;
+  align-items: center !important;
   justify-content: space-between !important;
   gap: 6px !important;
-  margin-top: 3px !important;
-  padding: 0 4px !important;
+  margin-top: 2px !important;
+  padding: 0 !important;
   box-sizing: border-box !important;
 }
 
 .studio-sheet-ev-code {
   font-family: Calibri, "Segoe UI", Arial, sans-serif !important;
-  font-size: 10.5px !important;
+  font-size: 11px !important;
   font-weight: 700 !important;
   color: #000000 !important;
-  line-height: 1.15 !important;
+  line-height: 1 !important;
   white-space: nowrap !important;
   overflow: hidden !important;
-  text-overflow: ellipsis !important;
 }
 
 .studio-sheet-ev-batch {
   font-family: Calibri, "Segoe UI", Arial, sans-serif !important;
   font-size: 9.5px !important;
-  font-weight: 700 !important;
+  font-weight: 400 !important;
   color: #111111 !important;
-  line-height: 1.15 !important;
+  line-height: 1 !important;
   white-space: nowrap !important;
   flex-shrink: 0 !important;
 }
 
 .studio-sheet-custom {
-  width: 100% !important;
+  width: 96% !important;
+  height: 20% !important;
   font-family: Calibri, "Segoe UI", Arial, sans-serif !important;
-  font-size: 9.5px !important;
-  font-weight: 700 !important;
+  font-size: 8px !important;
+  font-weight: 600 !important;
   color: #111111 !important;
-  line-height: 1.15 !important;
+  line-height: 1 !important;
   margin-top: 1px !important;
   white-space: nowrap !important;
   overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  min-height: 11px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+.studio-sheet-custom svg,
+.studio-sheet-code svg,
+.studio-sheet-ev-code svg,
+.studio-sheet-ev-batch svg {
+  width: 100% !important;
+  height: 100% !important;
+  display: block !important;
 }
 
 .studio-sheet-divider {

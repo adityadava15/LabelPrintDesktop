@@ -11,6 +11,7 @@
     data: null,
     activeSlideId: "pcb-barcode",
     searchQuery: "",
+    selectedBatch: "",
     modalTarget: null,
     isLoading: false,
     isSplitting: false
@@ -34,6 +35,7 @@
     summaryPendingSub: document.getElementById("mrSummaryPendingSub"),
 
     woSearchInput: document.getElementById("mrWoSearchInput"),
+    batchFilterSelect: document.getElementById("mrBatchFilterSelect"),
     activeWoList: document.getElementById("mrActiveWoList"),
     pendingQueueBadge: document.getElementById("mrPendingQueueBadge"),
     pendingWoList: document.getElementById("mrPendingWoList"),
@@ -112,9 +114,69 @@
       .join("");
   }
 
+  function getAvailableBatches(slide) {
+    if (!slide || !Array.isArray(slide.activeWos)) return [];
+    var map = {};
+    var keys = [];
+    slide.activeWos.forEach(function (item) {
+      if (!item.batchLabel) return;
+      var key = item.batchNum > 0 ? String(item.batchNum) : item.batchLabel;
+      if (!map[key]) {
+        map[key] = { key: key, num: item.batchNum || 0, label: item.batchLabel, remaining: 0, total: 0 };
+        keys.push(key);
+      }
+      map[key].remaining += Number(item.remaining || 0);
+      map[key].total += Number(item.total || 0);
+    });
+    return keys
+      .map(function (k) { return map[k]; })
+      .sort(function (a, b) { return a.num - b.num; });
+  }
+
+  function getFilteredBatchWos(slide) {
+    if (!slide || !Array.isArray(slide.activeWos)) return [];
+    var batches = getAvailableBatches(slide);
+    if (batches.length === 0 || !state.selectedBatch || state.selectedBatch === "__all__") {
+      return slide.activeWos;
+    }
+    return slide.activeWos.filter(function (item) {
+      var key = item.batchNum > 0 ? String(item.batchNum) : (item.batchLabel || "");
+      return key === state.selectedBatch;
+    });
+  }
+
+  function renderBatchFilter(slide) {
+    if (!el.batchFilterSelect) return;
+    var batches = getAvailableBatches(slide);
+    if (batches.length === 0) {
+      el.batchFilterSelect.hidden = true;
+      state.selectedBatch = "";
+      return;
+    }
+
+    var exists = state.selectedBatch === "__all__" || batches.some(function (b) { return b.key === state.selectedBatch; });
+    if (!exists) {
+      state.selectedBatch = batches[0].key;
+    }
+
+    var optionsHtml = batches.map(function (b) {
+      var sel = b.key === state.selectedBatch ? " selected" : "";
+      return '<option value="' + escapeHtml(b.key) + '"' + sel + '>' +
+        escapeHtml(b.label) + " (sisa " + formatNumber(b.remaining) + "/" + formatNumber(b.total) + ")" +
+        "</option>";
+    });
+    if (batches.length > 1) {
+      optionsHtml.push('<option value="__all__"' + (state.selectedBatch === "__all__" ? " selected" : "") + '>Semua Batch</option>');
+    }
+    el.batchFilterSelect.innerHTML = optionsHtml.join("");
+    el.batchFilterSelect.hidden = false;
+  }
+
   function renderSummary(slide) {
-    var totalActive = slide.activeWos.reduce(function (acc, w) { return acc + Number(w.total || 0); }, 0);
-    var totalRemaining = slide.activeWos.reduce(function (acc, w) { return acc + Number(w.remaining || 0); }, 0);
+    var batches = getAvailableBatches(slide);
+    var activeRows = getFilteredBatchWos(slide);
+    var totalActive = activeRows.reduce(function (acc, w) { return acc + Number(w.total || 0); }, 0);
+    var totalRemaining = activeRows.reduce(function (acc, w) { return acc + Number(w.remaining || 0); }, 0);
     var totalPendingNumbers = slide.pendingWos.reduce(function (acc, w) { return acc + Number(w.count || 0); }, 0);
     var pct = totalActive > 0 ? Math.round(((totalActive - totalRemaining) / totalActive) * 100) : 0;
 
@@ -126,8 +188,14 @@
     el.summaryTotal.textContent = "dari " + formatNumber(totalActive) + " nomor tersisa";
 
     el.summaryActiveBadge.textContent = slide.summary.activeWoBadge;
-    el.summaryActiveWo.textContent = slide.activeWos.length + " WO";
-    el.summaryActiveSub.textContent = slide.summary.activeWoSubtext;
+    if (batches.length > 0 && state.selectedBatch && state.selectedBatch !== "__all__") {
+      var found = batches.find(function (b) { return b.key === state.selectedBatch; });
+      el.summaryActiveWo.textContent = found ? found.label : (activeRows.length + " WO");
+      el.summaryActiveSub.textContent = activeRows.length + " model PCB • sisa " + formatNumber(totalRemaining) + " dari " + formatNumber(totalActive);
+    } else {
+      el.summaryActiveWo.textContent = slide.summary.activeWoCountLabel || (slide.activeWos.length + " WO");
+      el.summaryActiveSub.textContent = slide.summary.activeWoSubtext;
+    }
 
     el.summaryPendingBadge.textContent = slide.summary.pendingBadge;
     el.summaryPendingWo.textContent = slide.pendingWos.length + " WO";
@@ -139,7 +207,8 @@
 
   function renderActiveWos(slide) {
     var q = state.searchQuery.trim().toLowerCase();
-    var list = slide.activeWos.filter(function (item) {
+    var batchRows = getFilteredBatchWos(slide);
+    var list = batchRows.filter(function (item) {
       if (!q) return true;
       return (
         String(item.wo || "").toLowerCase().indexOf(q) !== -1 ||
@@ -271,6 +340,7 @@
     el.pageTitle.textContent = slide.title;
     el.pageSubtitle.textContent = slide.subtitle;
     renderSlideSwitcher();
+    renderBatchFilter(slide);
     renderSummary(slide);
     renderActiveWos(slide);
     renderPendingWos(slide);
@@ -394,9 +464,21 @@
       if (!btn) return;
       state.activeSlideId = btn.dataset.slide;
       state.searchQuery = "";
+      state.selectedBatch = "";
       el.woSearchInput.value = "";
       renderAll();
     });
+
+    if (el.batchFilterSelect) {
+      el.batchFilterSelect.addEventListener("change", function (e) {
+        state.selectedBatch = e.target.value;
+        var slide = getActiveSlide();
+        if (slide) {
+          renderSummary(slide);
+          renderActiveWos(slide);
+        }
+      });
+    }
 
     if (el.refreshBtn) {
       el.refreshBtn.addEventListener("click", function () {

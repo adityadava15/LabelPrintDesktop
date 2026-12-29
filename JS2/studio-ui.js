@@ -471,10 +471,21 @@
             margin: 0
           });
           svgEl.setAttribute("shape-rendering", "crispEdges");
-          svgEl.setAttribute("preserveAspectRatio", "xMidYMid meet");
+          svgEl.setAttribute("preserveAspectRatio", "none");
         } catch (e) {}
       }
     }
+
+    // Auto-fit single-line custom text agar tidak terpotong "..." di preview online
+    container.querySelectorAll(".studio-sheet-custom").forEach(function (el) {
+      if (!el.textContent) return;
+      el.style.fontSize = "8px";
+      var maxW = el.clientWidth || 150;
+      var ratio = el.scrollWidth > maxW ? (maxW / el.scrollWidth) : 1;
+      if (ratio < 1) {
+        el.style.fontSize = Math.max(5.5, (8 * ratio)).toFixed(2) + "px";
+      }
+    });
   }
 
   function bindStudioStickerPreview(initialOpts) {
@@ -491,6 +502,11 @@
       if (!container) return;
       container.querySelectorAll(".studio-sheet-custom").forEach(function (el) {
         el.textContent = text;
+        el.style.fontSize = "8px";
+        var maxW = el.clientWidth || 150;
+        if (el.scrollWidth > maxW) {
+          el.style.fontSize = Math.max(5.5, (8 * (maxW / el.scrollWidth))).toFixed(2) + "px";
+        }
       });
     }
 

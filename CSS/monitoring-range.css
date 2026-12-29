@@ -461,6 +461,32 @@ body.light-theme .mr-pill--cyan {
 }
 
 /* Search Box */
+.mr-panel-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mr-batch-filter {
+  height: 30px;
+  min-width: 175px;
+  padding: 0 26px 0 10px;
+  border-radius: 6px;
+  background: var(--mr-bg-surface-deep);
+  border: 1px solid var(--mr-border-main);
+  color: var(--mr-text-primary);
+  font-family: var(--mr-font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+}
+
+.mr-batch-filter:focus {
+  border-color: var(--mr-accent);
+}
+
 .mr-search-box {
   width: 224px;
   height: 30px;
@@ -943,6 +969,8 @@ body.light-theme .mr-feed-item--danger {
   .mr-wo-status-col {
     justify-content: flex-start;
   }
+  .mr-panel-controls,
+  .mr-batch-filter,
   .mr-search-box {
     width: 100%;
   }

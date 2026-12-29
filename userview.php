@@ -17,10 +17,10 @@ if (!isset($_SESSION['username']) || $_SESSION['role'] !== 'user') {
     exit;
 }
 
-$allowedMenus = ['pcb', 'ev_charger', 'ev_charger_sn', 'machine_id', 'nameplate', 'record', 'custom'];
+$allowedMenus = ['pcb', 'ev_charger', 'ev_charger_sn', 'machine_id', 'nameplate', 'record', 'custom', 'canvas'];
 $requestedMenu = isset($_REQUEST['menu']) ? (string) $_REQUEST['menu'] : '';
 $menu = in_array($requestedMenu, $allowedMenus, true) ? $requestedMenu : ($isOfflineMode ? 'custom' : 'pcb');
-if ($isOfflineMode && !in_array($menu, ['custom', 'ev_charger_sn', 'machine_id'], true)) {
+if ($isOfflineMode && !in_array($menu, ['custom', 'canvas'], true)) {
     $menu = 'custom';
 }
 $isEvChargerMenu = $menu === 'ev_charger';
@@ -401,7 +401,35 @@ if (isset($_POST['print']) || isset($_POST['print_ev_charger'])) {
                 $koneksi->query($sql);
             }
         }
+        require_once __DIR__ . '/print_template_helper.php';
+        $customTplType = $isEvChargerPrint ? 'ev_charger' : 'pcb';
+        $customTpl = loadCustomPrintTemplate($customTplType);
         ob_start();
+        if ($customTpl !== null):
+            $tplItems = [];
+            foreach ($numbers as $tplNum) {
+                $tplItems[] = [
+                    'barcode' => $tplNum,
+                    'nomor' => $tplNum,
+                    'batch' => 'Batch ' . $batch_num,
+                    'custom_text' => $customText
+                ];
+            }
+            $tplHtml = buildCustomTemplatePrintHtml($customTpl, $tplItems, 'Cetak Barcode', '');
+            $tplHtmlJs = str_replace('</', '<\\/', json_encode($tplHtml, JSON_UNESCAPED_UNICODE));
+?>
+<script>
+(function () {
+  var w = window.open('', '_blank');
+  if (w) {
+    w.document.open();
+    w.document.write(<?= $tplHtmlJs ?>);
+    w.document.close();
+  }
+})();
+</script>
+<?php
+        else:
 ?>
 <script>
 var w = window.open('', '_blank');
@@ -605,6 +633,7 @@ w.document.write('</body></html>');
 w.document.close();
 </script>
 <?php
+        endif;
         $printScript = ob_get_clean();
     }
 
@@ -658,8 +687,38 @@ if (isset($_POST['print_nameplate'])) {
     }
 
     if (!empty($nameplateNumbersToPrint)) {
+        require_once __DIR__ . '/print_template_helper.php';
+        $customNpTpl = loadCustomPrintTemplate('nameplate');
         $nameplatePages = array_chunk($nameplateNumbersToPrint, 2);
         ob_start();
+        if ($customNpTpl !== null):
+            $tplNpItems = [];
+            foreach ($nameplateNumbersToPrint as $rawNumber) {
+                $serialPlain = trim(strip_tags(str_replace('</span><span>', ' ', buildNameplateSerialSpans($rawNumber))));
+                $qrPayload = 'PLN021900005020' . $productionYear2 . $rawNumber;
+                $tplNpItems[] = [
+                    'prod_line' => 'Produksi : ' . $productionLabel,
+                    'barcode' => $rawNumber,
+                    'serial' => $serialPlain,
+                    'qr_label' => 'Garansi 5 Tahun',
+                    'qr' => $qrPayload
+                ];
+            }
+            $tplNpHtml = buildCustomTemplatePrintHtml($customNpTpl, $tplNpItems, 'Print Nameplate Barcode', $assetBaseUrl);
+            $tplNpHtmlJs = str_replace('</', '<\\/', json_encode($tplNpHtml, JSON_UNESCAPED_UNICODE));
+?>
+<script>
+(function () {
+  var npWin = window.open('', '_blank');
+  if (npWin) {
+    npWin.document.open();
+    npWin.document.write(<?= $tplNpHtmlJs ?>);
+    npWin.document.close();
+  }
+})();
+</script>
+<?php
+        else:
 ?>
 <script>
 var npWin = window.open('', '_blank');
@@ -983,6 +1042,7 @@ npWin.document.write('</body></html>');
 npWin.document.close();
 </script>
 <?php
+        endif;
         $nameplatePrintScript = ob_get_clean();
     }
 }
@@ -1320,6 +1380,9 @@ if ($menu === 'record') {
   <link rel="stylesheet" href="loading-swirling.css?v=<?= file_exists(__DIR__ . '/loading-swirling.css') ? filemtime(__DIR__ . '/loading-swirling.css') : time() ?>">
   <link rel="stylesheet" href="CSS/app-print-modal.css?v=<?= file_exists(__DIR__ . '/CSS/app-print-modal.css') ? filemtime(__DIR__ . '/CSS/app-print-modal.css') : time() ?>">
   <link rel="stylesheet" href="CSS/studio-ui.css?v=<?= file_exists(__DIR__ . '/CSS/studio-ui.css') ? filemtime(__DIR__ . '/CSS/studio-ui.css') : time() ?>">
+  <?php if ($menu === 'canvas'): ?>
+  <link rel="stylesheet" href="CSS/free-canvas.css?v=<?= file_exists(__DIR__ . '/CSS/free-canvas.css') ? filemtime(__DIR__ . '/CSS/free-canvas.css') : time() ?>">
+  <?php endif; ?>
   <script src="JS2/app-print-modal.js?v=<?= file_exists(__DIR__ . '/JS2/app-print-modal.js') ? filemtime(__DIR__ . '/JS2/app-print-modal.js') : time() ?>"></script>
   <script src="JS2/studio-ui.js?v=<?= file_exists(__DIR__ . '/JS2/studio-ui.js') ? filemtime(__DIR__ . '/JS2/studio-ui.js') : time() ?>"></script>
   <style>
@@ -3078,7 +3141,7 @@ if ($menu === 'record') {
   <header class="studio-header">
     <!-- Row 1: Brand & Printer status -->
     <div class="studio-header-top">
-      <a href="userview.php?menu=pcb" class="studio-brand">
+      <a href="userview.php?menu=<?= $isOfflineMode ? 'custom' : 'pcb' ?>" class="studio-brand">
         <div class="studio-brand-icon">
           <img src="IMG/Print%20Barcode%20Studio.svg" alt="Print Barcode Studio" class="studio-brand-icon-img">
         </div>
@@ -3095,11 +3158,20 @@ if ($menu === 'record') {
           <span id="themeToggleIcon">&#9728;&#65039;</span>
           <span id="themeToggleText">Light Mode</span>
         </button>
+        <?php if ($isOfflineMode): ?>
+        <a href="Logout1.php" class="studio-theme-toggle" style="text-decoration:none; border-color:rgba(248,113,113,0.45); color:#fecaca;" title="Keluar dari Mode Offline">
+          <span>Keluar</span>
+        </a>
+        <?php endif; ?>
       </div>
     </div>
 
     <!-- Row 2: Horizontal Navigation Tabs Bar (Full Width Row) -->
     <div class="studio-nav-bar">
+      <?php if ($isOfflineMode): ?>
+      <a class="studio-nav-tab <?= ($menu === 'custom') ? 'active' : '' ?>" href="userview.php?menu=custom">Custom Print</a>
+      <a class="studio-nav-tab <?= ($menu === 'canvas') ? 'active' : '' ?>" href="userview.php?menu=canvas">Canvas</a>
+      <?php else: ?>
       <a class="studio-nav-tab <?= ($menu === 'pcb') ? 'active' : '' ?>" href="userview.php?menu=pcb">Print PCB Barcode</a>
       <a class="studio-nav-tab <?= ($menu === 'ev_charger') ? 'active' : '' ?>" href="userview.php?menu=ev_charger">EV Charge</a>
       <a class="studio-nav-tab <?= ($menu === 'ev_charger_sn') ? 'active' : '' ?>" href="userview.php?menu=ev_charger_sn">Print SN EV Charge</a>
@@ -3109,6 +3181,7 @@ if ($menu === 'record') {
       <a class="studio-nav-tab <?= ($menu === 'custom') ? 'active' : '' ?>" href="userview.php?menu=custom">Custom Print</a>
       <a class="studio-nav-tab" href="db_setup.php">Database</a>
       <a class="studio-nav-tab studio-logout-tab" href="Logout1.php">Logout</a>
+      <?php endif; ?>
     </div>
 
     <!-- Row 3: Printer & Mode Subbar -->
@@ -3118,7 +3191,7 @@ if ($menu === 'record') {
         <span id="headerPrinterSubText">● Printer: Zebra ZD420 | Status: Connected | Port: USB001</span>
       </div>
       <div>
-        <span class="studio-subbar-mode">Operator Mode</span>
+        <span class="studio-subbar-mode"><?= $isOfflineMode ? 'Offline Mode' : 'Operator Mode' ?></span>
       </div>
     </div>
   </header>
@@ -3930,7 +4003,14 @@ if ($menu === 'record') {
               <span id="customCopyHelp" style="display:block; font-size:12px; color:var(--content-muted); padding-bottom: 10px; line-height:1.3;"></span>
             </div>
 
-            <button class="primary" type="button" id="customPrintBtn">Print Label Kustom</button>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+              <button class="primary" type="button" id="customPrintBtn">Print Label Kustom</button>
+              <?php if ($isOfflineMode): ?>
+              <button class="studio-btn" type="button" id="customOpenInCanvasBtn" style="height:40px; padding:0 18px; border-radius:8px; display:inline-flex; align-items:center; gap:7px; font-weight:600; cursor:pointer;">
+                &#9998; Atur Posisi di Canvas
+              </button>
+              <?php endif; ?>
+            </div>
           </form>
         </div>
 
@@ -3941,6 +4021,7 @@ if ($menu === 'record') {
           </div>
           <div id="customPreviewContainer"></div>
         </div>
+      <?php elseif ($menu === 'canvas'): include __DIR__ . '/free_canvas_page.php'; ?>
       <?php elseif ($menu === 'ev_charger_sn'): ?>
         <?php
         $indonesianMonths = [
@@ -4500,7 +4581,7 @@ if ($menu === 'record') {
           }
 
           function enhanceSelect(select) {
-            if (!select || select.dataset.enhancedSelect === "1" || select.multiple) {
+            if (!select || select.dataset.enhancedSelect === "1" || select.dataset.nativeSelect === "1" || (select.closest && select.closest(".fc-workspace")) || select.multiple) {
               return;
             }
 
@@ -4736,6 +4817,12 @@ if ($menu === 'record') {
       if (items.length === 0) {
         alert("Masukkan data untuk diprint terlebih dahulu.");
         return;
+      }
+
+      if (layout === 'ke_modem' && window.CUSTOM_KE_MODEM_TEMPLATE && typeof window.printKeModemFromCanvasTemplate === 'function') {
+        if (window.printKeModemFromCanvasTemplate(window.CUSTOM_KE_MODEM_TEMPLATE, items)) {
+          return;
+        }
       }
 
       var w = window.open('', '_blank');
@@ -6546,6 +6633,48 @@ if ($menu === 'record') {
       if (printBtn) {
         printBtn.addEventListener("click", printCustomLabels);
       }
+
+      var openCanvasBtn = document.getElementById("customOpenInCanvasBtn");
+      if (openCanvasBtn) {
+        openCanvasBtn.addEventListener("click", function () {
+          var layoutEl = document.getElementById("customLabelType");
+          var layout = layoutEl ? layoutEl.value : "custom_size";
+          var generateBarcode = !!(document.getElementById("customGenerateBarcode") && document.getElementById("customGenerateBarcode").checked);
+          var widthVal = parseFloat((document.getElementById("customLabelWidth") || {}).value) || 50;
+          var heightVal = parseFloat((document.getElementById("customLabelHeight") || {}).value) || 25;
+          var colsVal = parseInt((document.getElementById("customLabelCols") || {}).value, 10) || 1;
+          var rowsVal = parseInt((document.getElementById("customLabelRows") || {}).value, 10) || 1;
+          var copyCount = parseInt((document.getElementById("customCopyCount") || {}).value, 10) || 1;
+          var mainText = (document.getElementById("customMainTextarea") || {}).value || "";
+          var subText = (document.getElementById("customSubtitleTextarea") || {}).value || "";
+          var qrText = (document.getElementById("customQrTextarea") || {}).value || "";
+          var items = [];
+          try { items = parseCustomData(); } catch (e) {}
+
+          var payload = {
+            source: "custom_print",
+            layout: layout,
+            generateBarcode: generateBarcode,
+            widthMm: widthVal,
+            heightMm: heightVal,
+            cols: colsVal,
+            rows: rowsVal,
+            copyCount: copyCount,
+            mainText: mainText,
+            subText: subText,
+            qrText: qrText,
+            items: items,
+            ts: Date.now()
+          };
+          try {
+            localStorage.setItem("fc_import_payload", JSON.stringify(payload));
+          } catch (e) {
+            alert("Gagal mengirim data ke Canvas: " + e.message);
+            return;
+          }
+          window.location.href = "userview.php?menu=canvas&from=custom";
+        });
+      }
       
       var copyInput = document.getElementById("customCopyCount");
       if (copyInput) {
@@ -6582,7 +6711,11 @@ if ($menu === 'record') {
       initAllModules();
     }
   </script>
+  <?php require_once __DIR__ . '/print_template_helper.php'; echo renderCustomKeModemTemplateJsHelper(); ?>
   <script src="JS2/machine-id-print.js?v=<?= file_exists(__DIR__ . '/JS2/machine-id-print.js') ? filemtime(__DIR__ . '/JS2/machine-id-print.js') : time() ?>"></script>
+  <?php if ($menu === 'canvas'): ?>
+  <script src="JS2/free-canvas.js?v=<?= file_exists(__DIR__ . '/JS2/free-canvas.js') ? filemtime(__DIR__ . '/JS2/free-canvas.js') : time() ?>"></script>
+  <?php endif; ?>
   <?php include 'export_record_modal.php'; ?>
 </body>
 </html>

@@ -1042,8 +1042,8 @@ if (isset($_POST['upload_range'])) {
         $rangeInfo = parseBarcodeRange($startNumber, $endNumber);
         if (!$rangeInfo['success']) {
             $msgUpload = $rangeInfo['error'];
-        } elseif ($isEvChargerMenu && bccomp($rangeInfo['count'], '500') > 0) {
-            $msgUpload = "Untuk EV Charger, jumlah nomor range tidak boleh lebih dari 500 nomor per jenis PCB / batch (Maksimal 500 nomor). Anda memasukkan " . number_format((float) $rangeInfo['count'], 0, ',', '.') . " nomor.";
+        } elseif ($isEvChargerMenu && bccomp($rangeInfo['count'], '1000') > 0) {
+            $msgUpload = "Untuk EV Charger, jumlah nomor range tidak boleh lebih dari 1000 nomor per jenis PCB / batch (Maksimal 1000 nomor). Anda memasukkan " . number_format((float) $rangeInfo['count'], 0, ',', '.') . " nomor.";
         } else {
             $prefix = $rangeInfo['prefix'];
             $curr = $rangeInfo['start_num'];
@@ -1114,6 +1114,11 @@ if (isset($_POST['upload_range'])) {
                 if ($isEvChargerMenu && $targetBatchId !== null) {
                     $jumpUrl = "view.php?menu=" . urlencode($menu) . "&wo=" . urlencode($rawWo) . "&batch_id=" . $targetBatchId;
                     $msgUpload = "Upload range nomor berhasil untuk WO: <strong>" . htmlspecialchars($rawWo) . "</strong> (<strong>Batch {$batchNum}</strong>, " . number_format((float) $totalCount, 0, ',', '.') . " nomor dimasukkan ke database). <a href=\"" . htmlspecialchars($jumpUrl) . "\" class=\"btn-download-link\" style=\"display: inline-block; margin-left: 10px; padding: 4px 14px; background: #10b981; color: #fff; border-radius: 999px; text-decoration: none; font-size: 12px; font-weight: bold;\">&#128424; Cetak Batch {$batchNum}</a> <a href=\"" . htmlspecialchars($downloadUrl) . "\" class=\"btn-download-link\" style=\"display: inline-block; margin-left: 8px; padding: 4px 12px; background: #123968; color: #fff; border-radius: 999px; text-decoration: none; font-size: 12px; font-weight: bold;\">&#128190; Download TXT</a>";
+                    // Reset pilihan model WO agar user langsung lanjut input model berikutnya di Batch yang sama
+                    $lastWoInput = '';
+                    $lastStartInput = '';
+                    $lastEndInput = '';
+                    $lastBatchInput = $batchNum;
                 } else {
                     $msgUpload = "Upload range nomor berhasil untuk WO: <strong>" . htmlspecialchars($rawWo) . "</strong> (" . number_format((float) $totalCount, 0, ',', '.') . " nomor dimasukkan ke database). <a href=\"" . htmlspecialchars($downloadUrl) . "\" class=\"btn-download-link\" style=\"display: inline-block; margin-left: 10px; padding: 4px 12px; background: #123968; color: #fff; border-radius: 999px; text-decoration: none; font-size: 12px; font-weight: bold;\">&#128190; Download TXT</a>";
                 }
@@ -1223,13 +1228,79 @@ if (isset($_POST['split']) && !empty($_POST['wo_selected'])) {
     $msgSplit = "WO $wo berhasil di-split!";
 }
 
-// ====== FINISH (hapus 1 WO) ======
+// ====== FINISH (hapus 1 WO untuk PCB, atau hapus 1 Batch penuh untuk EV Charge) ======
 $msgFinish = '';
-if (isset($_POST['finish']) && !empty($_POST['wo_selected'])) {
-    $wo = $koneksi->real_escape_string($_POST['wo_selected']);
-    $koneksi->query("DELETE FROM {$pcbNumberTable} WHERE wo='$wo'");
-    $koneksi->query("DELETE FROM {$pcbBatchTable} WHERE wo='$wo'");
-    $msgFinish = "WO $wo sudah dihapus!";
+if (isset($_POST['finish'])) {
+    if ($isEvChargerMenu) {
+        $finishEvBatchNum = isset($_POST['ev_batch_num']) ? (int) $_POST['ev_batch_num'] : 0;
+        $finishBatchId = isset($_POST['batch_id']) ? (int) $_POST['batch_id'] : 0;
+
+        if ($finishEvBatchNum > 0) {
+            // Hapus SELURUH model PCB EV yang berada dalam Batch $finishEvBatchNum
+            $allEvBatchesRes = $koneksi->query("SELECT id, nama_batch, wo FROM {$pcbBatchTable}");
+            $targetIds = [];
+            while ($allEvBatchesRes && $eb = $allEvBatchesRes->fetch_assoc()) {
+                $ebWo = trim((string) ($eb['wo'] ?? ''));
+                $ebName = (string) ($eb['nama_batch'] ?? '');
+                $ebNum = 0;
+                if (preg_match('/[_\s-]*batch\s*(\d+)$/i', $ebWo, $wm)) {
+                    $ebNum = (int) $wm[1];
+                } elseif (preg_match('/\bBatch\s*(\d+)\b/i', $ebName, $bm)) {
+                    $ebNum = (int) $bm[1];
+                }
+                if ($ebNum === $finishEvBatchNum) {
+                    $targetIds[] = (int) $eb['id'];
+                }
+            }
+
+            if (empty($targetIds)) {
+                $msgFinish = "Batch {$finishEvBatchNum} tidak ditemukan atau sudah dihapus.";
+            } else {
+                $idList = implode(',', $targetIds);
+                $cntRes = $koneksi->query("SELECT COUNT(*) AS cnt FROM {$pcbNumberTable} WHERE batch_id IN ($idList)");
+                $cntRow = $cntRes ? $cntRes->fetch_assoc() : null;
+                $deletedNums = (int) ($cntRow['cnt'] ?? 0);
+                $deletedModels = count($targetIds);
+
+                $koneksi->query("DELETE FROM {$pcbNumberTable} WHERE batch_id IN ($idList)");
+                $koneksi->query("DELETE FROM {$pcbBatchTable} WHERE id IN ($idList)");
+                $msgFinish = "Batch {$finishEvBatchNum} ({$deletedModels} model PCB, " . number_format($deletedNums, 0, ',', '.') . " nomor) berhasil di-finish / dihapus!";
+
+                unset($_REQUEST['batch_id'], $_GET['batch_id'], $_POST['batch_id']);
+                unset($_REQUEST['ev_batch_num'], $_GET['ev_batch_num'], $_POST['ev_batch_num']);
+                $selectedWO = '';
+            }
+        } elseif ($finishBatchId > 0) {
+            $targetRes = $koneksi->query("SELECT id, nama_batch, wo FROM {$pcbBatchTable} WHERE id=$finishBatchId LIMIT 1");
+            $targetBatch = $targetRes ? $targetRes->fetch_assoc() : null;
+            if (!$targetBatch) {
+                $msgFinish = "Batch yang dipilih tidak ditemukan atau sudah dihapus.";
+            } else {
+                $finishBatchName = (string) ($targetBatch['nama_batch'] ?? ("Batch ID " . $finishBatchId));
+                $finishWo = (string) ($targetBatch['wo'] ?? '');
+                $koneksi->query("DELETE FROM {$pcbNumberTable} WHERE batch_id=$finishBatchId");
+                $koneksi->query("DELETE FROM {$pcbBatchTable} WHERE id=$finishBatchId");
+                $msgFinish = htmlspecialchars($finishBatchName) . " berhasil di-finish / dihapus!";
+
+                unset($_REQUEST['batch_id'], $_GET['batch_id'], $_POST['batch_id']);
+                if ($finishWo !== '') {
+                    $safeFinishWo = $koneksi->real_escape_string($finishWo);
+                    $remRes = $koneksi->query("SELECT COUNT(*) AS cnt FROM {$pcbNumberTable} WHERE wo='$safeFinishWo'");
+                    $remRow = $remRes ? $remRes->fetch_assoc() : null;
+                    if (!$remRow || (int) ($remRow['cnt'] ?? 0) === 0) {
+                        $selectedWO = '';
+                    }
+                }
+            }
+        } else {
+            $msgFinish = "Pilih Batch yang ingin di-finish terlebih dahulu!";
+        }
+    } elseif (!empty($_POST['wo_selected'])) {
+        $wo = $koneksi->real_escape_string($_POST['wo_selected']);
+        $koneksi->query("DELETE FROM {$pcbNumberTable} WHERE wo='$wo'");
+        $koneksi->query("DELETE FROM {$pcbBatchTable} WHERE wo='$wo'");
+        $msgFinish = "WO $wo sudah dihapus!";
+    }
 }
 
 // ====== NAMEPLATE UPLOAD (RANGE & FILE) + SPLIT (ADMIN) ======
@@ -1492,7 +1563,35 @@ if (isset($_POST['print']) || isset($_POST['print_ev_charger'])) {
                 $koneksi->query($sql);
             }
         }
+        require_once __DIR__ . '/print_template_helper.php';
+        $customTplType = $isEvChargerPrint ? 'ev_charger' : 'pcb';
+        $customTpl = loadCustomPrintTemplate($customTplType);
         ob_start();
+        if ($customTpl !== null):
+            $tplItems = [];
+            foreach ($numbers as $tplNum) {
+                $tplItems[] = [
+                    'barcode' => $tplNum,
+                    'nomor' => $tplNum,
+                    'batch' => 'Batch ' . $batch_num,
+                    'custom_text' => $customText
+                ];
+            }
+            $tplHtml = buildCustomTemplatePrintHtml($customTpl, $tplItems, 'Cetak Barcode', '');
+            $tplHtmlJs = str_replace('</', '<\\/', json_encode($tplHtml, JSON_UNESCAPED_UNICODE));
+?>
+<script>
+(function () {
+  var w = window.open('', '_blank');
+  if (w) {
+    w.document.open();
+    w.document.write(<?= $tplHtmlJs ?>);
+    w.document.close();
+  }
+})();
+</script>
+<?php
+        else:
 ?>
 <script>
 var w = window.open('', '_blank');
@@ -1693,6 +1792,7 @@ w.document.write('</body></html>');
 w.document.close();
 </script>
 <?php
+        endif;
         $printScript = ob_get_clean();
     }
 
@@ -1738,8 +1838,38 @@ if (isset($_POST['print_nameplate'])) {
     }
 
     if (!empty($nameplateNumbersToPrint)) {
+        require_once __DIR__ . '/print_template_helper.php';
+        $customNpTpl = loadCustomPrintTemplate('nameplate');
         $nameplatePages = array_chunk($nameplateNumbersToPrint, 2);
         ob_start();
+        if ($customNpTpl !== null):
+            $tplNpItems = [];
+            foreach ($nameplateNumbersToPrint as $rawNumber) {
+                $serialPlain = trim(strip_tags(str_replace('</span><span>', ' ', buildNameplateSerialSpans($rawNumber))));
+                $qrPayload = 'PLN021900005020' . $productionYear2 . $rawNumber;
+                $tplNpItems[] = [
+                    'prod_line' => 'Produksi : ' . $productionLabel,
+                    'barcode' => $rawNumber,
+                    'serial' => $serialPlain,
+                    'qr_label' => 'Garansi 5 Tahun',
+                    'qr' => $qrPayload
+                ];
+            }
+            $tplNpHtml = buildCustomTemplatePrintHtml($customNpTpl, $tplNpItems, 'Print Nameplate Barcode', $assetBaseUrl);
+            $tplNpHtmlJs = str_replace('</', '<\\/', json_encode($tplNpHtml, JSON_UNESCAPED_UNICODE));
+?>
+<script>
+(function () {
+  var npWin = window.open('', '_blank');
+  if (npWin) {
+    npWin.document.open();
+    npWin.document.write(<?= $tplNpHtmlJs ?>);
+    npWin.document.close();
+  }
+})();
+</script>
+<?php
+        else:
 ?>
 <script>
 var npWin = window.open('', '_blank');
@@ -2063,6 +2193,7 @@ npWin.document.write('</body></html>');
 npWin.document.close();
 </script>
 <?php
+        endif;
         $nameplatePrintScript = ob_get_clean();
     }
 }
@@ -4555,28 +4686,243 @@ if ($recordType === 'nameplate') {
                   <input type="hidden" name="menu" value="<?= htmlspecialchars($menu) ?>">
 
                   <?php if ($isEvChargerMenu): ?>
+                    <?php
+                      $normalizeEvWoKey = function ($rawWo) {
+                          $w = trim((string) $rawWo);
+                          if ($w === '') return '';
+                          if (preg_match('/^(\d{6,})/', $w, $cm)) {
+                              return $cm[1];
+                          }
+                          $w = preg_replace('/[_\s-]*batch\s*\d+$/i', '', $w);
+                          return strtolower(preg_replace('/\s+/', '', $w));
+                      };
+                      $resolveEvBatchNum = function ($rawWo, $rawBatchName) {
+                          if (preg_match('/[_\s-]*batch\s*(\d+)$/i', trim((string) $rawWo), $wm)) {
+                              return (int) $wm[1];
+                          }
+                          if (preg_match('/\bBatch\s*(\d+)\b/i', (string) $rawBatchName, $bm)) {
+                              return (int) $bm[1];
+                          }
+                          return 0;
+                      };
+
+                      // Kumpulkan batch terpakai dari batch aktif (ev_charger_batch) dan riwayat cetak (ev_charger_log_print)
+                      // 1 Batch EV Charge = 1 set untuk seluruh model unik PCB EV (8 model)
+                      $evUniqueModelKeys = [];
+                      foreach ($evTypeOptions as $evOpt) {
+                          $mk = $normalizeEvWoKey($evOpt);
+                          if ($mk !== '') {
+                              $evUniqueModelKeys[$mk] = true;
+                          }
+                      }
+                      $totalEvModels = max(1, count($evUniqueModelKeys));
+                      $evUsedByKey = [];
+                      $evBatchModels = [];   // bNum => [modelKey => true]
+                      $evBatchPrinted = [];  // bNum => [modelKey => true]
+                      $evBatchActive = [];   // bNum => [modelKey => true]
+
+                      $usedLogRes = $koneksi->query(
+                          "SELECT DISTINCT wo, nama_batch FROM ev_charger_log_print"
+                      );
+                      while ($usedLogRes && $ul = $usedLogRes->fetch_assoc()) {
+                          $uKey = $normalizeEvWoKey($ul['wo'] ?? '');
+                          $bNum = $resolveEvBatchNum($ul['wo'] ?? '', $ul['nama_batch'] ?? '');
+                          if ($uKey === '' || $bNum <= 0) continue;
+                          if (!isset($evUsedByKey[$uKey])) $evUsedByKey[$uKey] = [];
+                          $evUsedByKey[$uKey][$bNum] = ['status' => 'printed', 'count' => 0];
+                          $evBatchModels[$bNum][$uKey] = true;
+                          $evBatchPrinted[$bNum][$uKey] = true;
+                      }
+
+                      $usedBatchRes = $koneksi->query(
+                          "SELECT b.wo, b.nama_batch, COUNT(n.id) AS total_cnt
+                           FROM {$pcbBatchTable} b
+                           LEFT JOIN {$pcbNumberTable} n ON n.batch_id = b.id
+                           GROUP BY b.id, b.wo, b.nama_batch"
+                      );
+                      while ($usedBatchRes && $ub = $usedBatchRes->fetch_assoc()) {
+                          $uKey = $normalizeEvWoKey($ub['wo'] ?? '');
+                          $bNum = $resolveEvBatchNum($ub['wo'] ?? '', $ub['nama_batch'] ?? '');
+                          $uCnt = (int) ($ub['total_cnt'] ?? 0);
+                          if ($uKey === '' || $bNum <= 0 || $uCnt <= 0) continue;
+                          if (!isset($evUsedByKey[$uKey])) $evUsedByKey[$uKey] = [];
+                          $evUsedByKey[$uKey][$bNum] = ['status' => 'active', 'count' => $uCnt];
+                          $evBatchModels[$bNum][$uKey] = true;
+                          $evBatchActive[$bNum][$uKey] = true;
+                      }
+
+                      // Summary per nomor batch (penuh hanya jika semua model sudah terisi)
+                      $evBatchSummary = [];
+                      foreach ($evBatchModels as $bNum => $mMap) {
+                          $filled = count($mMap);
+                          $isFull = ($filled >= $totalEvModels);
+                          $hasActive = !empty($evBatchActive[$bNum]);
+                          $evBatchSummary[$bNum] = [
+                              'filled' => $filled,
+                              'total' => $totalEvModels,
+                              'full' => $isFull,
+                              'status' => $hasActive ? 'active' : 'printed'
+                          ];
+                      }
+                      ksort($evBatchSummary);
+
+                      // Map ke nilai dropdown exact di $evTypeOptions
+                      $evUsedBatchesByWo = [];
+                      foreach ($evTypeOptions as $evOpt) {
+                          $k = $normalizeEvWoKey($evOpt);
+                          if ($k !== '' && isset($evUsedByKey[$k])) {
+                              ksort($evUsedByKey[$k]);
+                              $evUsedBatchesByWo[$evOpt] = $evUsedByKey[$k];
+                          }
+                      }
+
+                      $activeEvWoInput = (string) ($lastWoInput ?? '');
+                      $activeWoUsed = ($activeEvWoInput !== '' && isset($evUsedBatchesByWo[$activeEvWoInput]))
+                          ? $evUsedBatchesByWo[$activeEvWoInput]
+                          : [];
+
+                      // Disable Batch di dropdown HANYA jika Batch tersebut sudah penuh/selesai (semua 8/8 model terisi)
+                      $isBatchDisabledGlobal = function ($bNum) use ($evBatchSummary) {
+                          return !empty($evBatchSummary[$bNum]['full']);
+                      };
+
+                      $defaultSelectedBatch = (int) ($lastBatchInput ?? 1);
+                      if ($isBatchDisabledGlobal($defaultSelectedBatch)) {
+                          for ($cand = 1; $cand <= 50; $cand++) {
+                              if (!$isBatchDisabledGlobal($cand)) {
+                                  $defaultSelectedBatch = $cand;
+                                  break;
+                              }
+                          }
+                      }
+                    ?>
                     <div class="studio-form-group">
                       <label class="studio-label" for="rangeWo">WO Number (Jenis PCB EV)</label>
                       <select id="rangeWo" name="wo" class="studio-select" required>
                         <option value="">-- Pilih WO Number EV Charge --</option>
                         <?php foreach ($evTypeOptions as $evOpt): ?>
-                          <option value="<?= htmlspecialchars($evOpt) ?>" <?= ($lastWoInput ?? '') === $evOpt ? 'selected' : '' ?>>
+                          <option value="<?= htmlspecialchars($evOpt) ?>" data-base-label="<?= htmlspecialchars($evOpt) ?>" <?= ($activeEvWoInput === $evOpt) ? 'selected' : '' ?>>
                             <?= htmlspecialchars($evOpt) ?>
                           </option>
                         <?php endforeach; ?>
                       </select>
                     </div>
                     <div class="studio-form-group">
-                      <label class="studio-label" for="rangeBatch">Batch</label>
+                      <label class="studio-label" for="rangeBatch">Batch (1 Batch = <?= (int) $totalEvModels ?> Model PCB EV)</label>
                       <select id="rangeBatch" name="batch_num" class="studio-select" required>
                         <option value="">-- Pilih Batch --</option>
                         <?php for ($b = 1; $b <= 50; $b++): ?>
-                          <option value="<?= $b ?>" <?= ((int)($lastBatchInput ?? 1) === $b) ? 'selected' : '' ?>>
-                            Batch <?= $b ?>
+                          <?php
+                            $sum = $evBatchSummary[$b] ?? null;
+                            $isDisabled = $isBatchDisabledGlobal($b);
+                            if ($sum && !empty($sum['full'])) {
+                                $optLabel = ($sum['status'] === 'active')
+                                    ? "Batch {$b} (Penuh - {$sum['filled']}/{$sum['total']} model)"
+                                    : "Batch {$b} (Sudah dipakai)";
+                            } elseif ($sum && $sum['filled'] > 0) {
+                                $optLabel = "Batch {$b} (Terisi {$sum['filled']}/{$sum['total']} model)";
+                            } else {
+                                $optLabel = "Batch {$b}";
+                            }
+                          ?>
+                          <option value="<?= $b ?>" <?= $isDisabled ? 'disabled' : '' ?> <?= (!$isDisabled && $defaultSelectedBatch === $b) ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($optLabel) ?>
                           </option>
                         <?php endfor; ?>
                       </select>
+                      <div id="rangeBatchHint" style="margin-top: 5px; font-size: 11px; color: var(--studio-text-muted);"></div>
                     </div>
+                    <script>
+                      (function () {
+                        var usedMap = <?= json_encode($evUsedBatchesByWo, JSON_UNESCAPED_UNICODE) ?> || {};
+                        var batchSummary = <?= json_encode($evBatchSummary, JSON_UNESCAPED_UNICODE) ?> || {};
+                        var totalModelsCount = <?= (int) $totalEvModels ?>;
+                        var woEl = document.getElementById("rangeWo");
+                        var batchEl = document.getElementById("rangeBatch");
+                        var hintEl = document.getElementById("rangeBatchHint");
+                        if (!woEl || !batchEl) return;
+
+                        function syncEvWoLabelsForBatch() {
+                          var bNum = parseInt(batchEl.value, 10) || 0;
+                          for (var i = 0; i < woEl.options.length; i++) {
+                            var opt = woEl.options[i];
+                            var val = opt.value || "";
+                            if (!val) continue;
+                            var base = opt.getAttribute("data-base-label") || val;
+                            var info = (bNum && usedMap[val]) ? usedMap[val][bNum] : null;
+                            if (info) {
+                              opt.textContent = base + (info.count > 0 ? " (✓ " + info.count + " nomor di Batch " + bNum + ")" : " (✓ Sudah di Batch " + bNum + ")");
+                            } else {
+                              opt.textContent = base;
+                            }
+                          }
+                        }
+
+                        function syncEvRangeBatchOptions() {
+                          var currentVal = parseInt(batchEl.value, 10) || 0;
+                          var firstAvailable = 0;
+                          var disabledLabels = [];
+
+                          for (var i = 0; i < batchEl.options.length; i++) {
+                            var opt = batchEl.options[i];
+                            var bNum = parseInt(opt.value, 10);
+                            if (!bNum) continue;
+                            var sum = batchSummary[bNum] || null;
+
+                            if (sum && sum.full) {
+                              opt.disabled = true;
+                              opt.textContent = (sum.status === "active")
+                                ? "Batch " + bNum + " (Penuh - " + sum.filled + "/" + sum.total + " model)"
+                                : "Batch " + bNum + " (Sudah dipakai)";
+                              disabledLabels.push("Batch " + bNum);
+                            } else if (sum && sum.filled > 0) {
+                              opt.disabled = false;
+                              opt.textContent = "Batch " + bNum + " (Terisi " + sum.filled + "/" + sum.total + " model)";
+                              if (firstAvailable === 0) firstAvailable = bNum;
+                            } else {
+                              opt.disabled = false;
+                              opt.textContent = "Batch " + bNum;
+                              if (firstAvailable === 0) firstAvailable = bNum;
+                            }
+                          }
+
+                          var currentOpt = null;
+                          for (var j = 0; j < batchEl.options.length; j++) {
+                            if (parseInt(batchEl.options[j].value, 10) === currentVal) {
+                              currentOpt = batchEl.options[j];
+                              break;
+                            }
+                          }
+                          if (!currentOpt || currentOpt.disabled) {
+                            batchEl.value = firstAvailable ? String(firstAvailable) : "";
+                          }
+
+                          syncEvWoLabelsForBatch();
+                          batchEl.dispatchEvent(new Event("customselect:sync"));
+                          woEl.dispatchEvent(new Event("customselect:sync"));
+
+                          if (hintEl) {
+                            var selBatch = parseInt(batchEl.value, 10) || 0;
+                            var selWo = woEl.value || "";
+                            var woInfo = (selBatch && selWo && usedMap[selWo]) ? usedMap[selWo][selBatch] : null;
+                            var parts = [];
+                            if (disabledLabels.length > 0) {
+                              parts.push("Batch penuh (" + disabledLabels.join(", ") + ") dinonaktifkan.");
+                            }
+                            if (woInfo) {
+                              parts.push("Model " + selWo + " sudah ada di Batch " + selBatch + (woInfo.count > 0 ? " (" + woInfo.count + " nomor)" : "") + " — pilih model lain yang belum bertanda ✓.");
+                            } else if (selBatch && batchSummary[selBatch] && !batchSummary[selBatch].full) {
+                              parts.push("Batch " + selBatch + " baru terisi " + batchSummary[selBatch].filled + "/" + totalModelsCount + " model, masih bisa dipakai.");
+                            }
+                            hintEl.textContent = parts.join(" ");
+                          }
+                        }
+
+                        woEl.addEventListener("change", syncEvRangeBatchOptions);
+                        batchEl.addEventListener("change", syncEvRangeBatchOptions);
+                        syncEvRangeBatchOptions();
+                      })();
+                    </script>
                   <?php else: ?>
                     <div class="studio-form-group">
                       <label class="studio-label" for="rangeWo">WO Number</label>
@@ -4650,39 +4996,261 @@ if ($recordType === 'nameplate') {
                 <span>[2] SPLIT & BATCH SELECTION</span>
               </div>
 
-              <!-- Row 1: Select Work Order + Split + Finish -->
-              <form method="POST" id="splitForm">
-                <input type="hidden" name="menu" value="<?= htmlspecialchars($menu) ?>">
-                <div class="studio-form-group">
-                  <div class="studio-split-row">
-                    <select id="studioWoSelect" name="wo_selected" class="studio-select" required>
-                      <option value="">Select Work Order</option>
-                      <?php
-                      $woRes = $koneksi->query("SELECT wo, COUNT(*) jml FROM {$pcbNumberTable} WHERE wo IS NOT NULL GROUP BY wo ORDER BY wo");
-                      while ($w = $woRes->fetch_assoc()) {
-                          $woVal = htmlspecialchars($w['wo']);
-                          $selWo = ($selectedWO === $w['wo']) ? 'selected' : '';
-                          echo "<option value='{$woVal}' {$selWo}>{$woVal} ({$w['jml']})</option>";
-                      }
-                      ?>
-                    </select>
-                    <?php if (!$isEvChargerMenu): ?>
-                      <button type="submit" name="split" id="btnSplitWo" class="studio-btn studio-btn-split">Split</button>
-                    <?php endif; ?>
-                    <button type="submit" name="finish" class="studio-btn studio-btn-finish" onclick="return confirm('Yakin hapus seluruh data WO ini?')">
-                      <?= $isEvChargerMenu ? 'Hapus' : 'Finish' ?>
-                    </button>
-                  </div>
-                </div>
+              <?php if ($isEvChargerMenu): ?>
+                <?php
+                  // Kelompokkan seluruh model PCB EV per nomor Batch (1 Batch mencakup CCU, PLC, DCCCU, Nozzle, LED S/L, Filter AC/DC)
+                  $evBatchGroups = [];
+                  $evBatchGroupRes = $koneksi->query(
+                      "SELECT b.id, b.wo, b.nama_batch,
+                              COUNT(n.id) AS total_cnt,
+                              COALESCE(SUM(CASE WHEN n.is_printed = 1 THEN 1 ELSE 0 END), 0) AS printed_cnt,
+                              COALESCE(SUM(CASE WHEN n.is_printed = 0 THEN 1 ELSE 0 END), 0) AS unprinted_cnt
+                       FROM {$pcbBatchTable} b
+                       LEFT JOIN {$pcbNumberTable} n ON n.batch_id = b.id
+                       GROUP BY b.id, b.wo, b.nama_batch
+                       ORDER BY b.wo ASC, b.id ASC"
+                  );
+                  $batchIdToEvNum = [];
+                  while ($evBatchGroupRes && $bg = $evBatchGroupRes->fetch_assoc()) {
+                      $bgId = (int) $bg['id'];
+                      $bgWo = (string) ($bg['wo'] ?? '');
+                      $bgName = (string) ($bg['nama_batch'] ?? '');
+                      $bgNum = $resolveEvBatchNum($bgWo, $bgName);
+                      if ($bgNum <= 0) $bgNum = 1;
+                      $batchIdToEvNum[$bgId] = $bgNum;
 
-                <?php if (!empty($msgSplit)): ?>
-                  <p class="status-msg" style="font-size: 12px; margin-top: 6px;"><?= htmlspecialchars($msgSplit) ?></p>
-                <?php endif; ?>
-                <?php if (!empty($msgFinish)): ?>
-                  <p class="status-msg" style="font-size: 12px; margin-top: 6px;"><?= htmlspecialchars($msgFinish) ?></p>
-                <?php endif; ?>
-              </form>
-              <?php if (!$isEvChargerMenu): ?>
+                      if (!isset($evBatchGroups[$bgNum])) {
+                          $evBatchGroups[$bgNum] = [
+                              'batch_num' => $bgNum,
+                              'models' => 0,
+                              'total' => 0,
+                              'printed' => 0,
+                              'unprinted' => 0,
+                              'items' => []
+                          ];
+                      }
+                      $tCnt = (int) ($bg['total_cnt'] ?? 0);
+                      $pCnt = (int) ($bg['printed_cnt'] ?? 0);
+                      $uCnt = (int) ($bg['unprinted_cnt'] ?? 0);
+                      $evBatchGroups[$bgNum]['models']++;
+                      $evBatchGroups[$bgNum]['total'] += $tCnt;
+                      $evBatchGroups[$bgNum]['printed'] += $pCnt;
+                      $evBatchGroups[$bgNum]['unprinted'] += $uCnt;
+                      $evBatchGroups[$bgNum]['items'][] = [
+                          'batch_id' => $bgId,
+                          'wo' => $bgWo,
+                          'nama_batch' => $bgName,
+                          'total' => $tCnt,
+                          'printed' => $pCnt,
+                          'unprinted' => $uCnt
+                      ];
+                  }
+                  ksort($evBatchGroups);
+
+                  // Tentukan Batch aktif yang dipilih di Card [2]
+                  $selectedEvBatchNum = isset($_REQUEST['ev_batch_num']) && $_REQUEST['ev_batch_num'] !== ''
+                      ? (int) $_REQUEST['ev_batch_num']
+                      : 0;
+                  if ($selectedBatchId && isset($batchIdToEvNum[$selectedBatchId])) {
+                      $selectedEvBatchNum = $batchIdToEvNum[$selectedBatchId];
+                  }
+                  if ($selectedEvBatchNum > 0 && !isset($evBatchGroups[$selectedEvBatchNum])) {
+                      $selectedEvBatchNum = 0;
+                  }
+                  if ($selectedEvBatchNum === 0 && !empty($evBatchGroups) && !isset($_GET['ev_batch_num'])) {
+                      $firstKey = array_key_first($evBatchGroups);
+                      if ($firstKey !== null) $selectedEvBatchNum = (int) $firstKey;
+                  }
+
+                  $activeGroup = ($selectedEvBatchNum > 0 && isset($evBatchGroups[$selectedEvBatchNum]))
+                      ? $evBatchGroups[$selectedEvBatchNum]
+                      : null;
+                  $activeGroupItems = $activeGroup ? $activeGroup['items'] : [];
+                  $activeGroupSelectedLabel = '';
+                  if ($selectedBatchId && $activeGroupItems) {
+                      foreach ($activeGroupItems as $it) {
+                          if ($it['batch_id'] === $selectedBatchId) {
+                              $activeGroupSelectedLabel = $it['total'] > 0 && $it['unprinted'] === 0
+                                  ? 'Selesai dicetak'
+                                  : ($it['printed'] > 0 ? "Sisa {$it['unprinted']}/{$it['total']} nomor" : "{$it['total']} nomor siap cetak");
+                              break;
+                          }
+                      }
+                  }
+                ?>
+                <!-- EV Charge: Row 1 Pilih Batch Global + Finish, Row 2 Pilih Work Order (Model PCB) -->
+                <form method="POST" id="splitForm">
+                  <input type="hidden" name="menu" value="<?= htmlspecialchars($menu) ?>">
+                  <input type="hidden" name="batch_id" id="studioEvSelectedBatchId" value="<?= (int) ($selectedBatchId ?? 0) ?>">
+
+                  <div class="studio-form-group">
+                    <label class="studio-label" for="studioEvBatchSelect">Select Batch (Semua Model PCB EV)</label>
+                    <div class="studio-split-row">
+                      <select id="studioEvBatchSelect" name="ev_batch_num" class="studio-select">
+                        <option value=""><?= empty($evBatchGroups) ? 'Belum ada batch aktif' : '-- Pilih Batch --' ?></option>
+                        <?php foreach ($evBatchGroups as $gNum => $g): ?>
+                          <?php
+                            $gStatus = ($g['total'] > 0 && $g['unprinted'] === 0)
+                                ? 'Selesai'
+                                : ($g['printed'] > 0 ? "Sisa {$g['unprinted']}/{$g['total']}" : "{$g['total']} nomor");
+                            $gLabel = "Batch {$gNum} ({$g['models']} model, {$gStatus})";
+                          ?>
+                          <option value="<?= (int) $gNum ?>" <?= ($selectedEvBatchNum === (int) $gNum) ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($gLabel) ?>
+                          </option>
+                        <?php endforeach; ?>
+                      </select>
+                      <button type="submit" name="finish" id="btnFinishEvBatch" class="studio-btn studio-btn-finish" <?= empty($selectedEvBatchNum) ? 'disabled' : '' ?> title="Finish / Hapus seluruh model PCB pada Batch yang dipilih">
+                        Finish
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="studio-form-group" style="margin-top: 12px; margin-bottom: 0;">
+                    <label class="studio-label" for="studioEvWoSelect">Work Order (Model PCB EV)</label>
+                    <select id="studioEvWoSelect" name="wo_selected" class="studio-select" <?= empty($activeGroupItems) ? 'disabled' : '' ?>>
+                      <option value=""><?= empty($selectedEvBatchNum) ? 'Pilih Batch dulu' : '-- Pilih Work Order / Model PCB --' ?></option>
+                      <?php foreach ($activeGroupItems as $it): ?>
+                        <?php
+                          $itStatus = ($it['total'] > 0 && $it['unprinted'] === 0)
+                              ? 'Selesai'
+                              : ($it['printed'] > 0 ? "Sisa {$it['unprinted']}/{$it['total']}" : "{$it['total']} nomor");
+                          $itSel = ($selectedBatchId === (int) $it['batch_id']) ? 'selected' : '';
+                        ?>
+                        <option value="<?= htmlspecialchars($it['wo']) ?>" data-batch-id="<?= (int) $it['batch_id'] ?>" <?= $itSel ?>>
+                          <?= htmlspecialchars($it['wo'] . " ({$itStatus})") ?>
+                        </option>
+                      <?php endforeach; ?>
+                    </select>
+                  </div>
+
+                  <?php if ($selectedEvBatchNum > 0 && $selectedBatchId && $activeGroupSelectedLabel !== ''): ?>
+                    <div style="margin-top: 10px; padding: 7px 10px; border-radius: 6px; background: var(--studio-inner-bg); border: 1px solid var(--studio-inner-border); font-size: 11.5px; color: var(--studio-text-muted); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <span>Aktif: <strong style="color: var(--studio-accent-cyan);">Batch <?= (int) $selectedEvBatchNum ?></strong> &bull; <?= htmlspecialchars($selectedWO) ?></span>
+                      <span><?= htmlspecialchars($activeGroupSelectedLabel) ?></span>
+                    </div>
+                  <?php endif; ?>
+
+                  <?php if (!empty($msgFinish)): ?>
+                    <p class="status-msg" style="font-size: 12px; margin-top: 8px;"><?= $msgFinish ?></p>
+                  <?php endif; ?>
+                </form>
+                <script>
+                  (function () {
+                    var evBatchSel = document.getElementById("studioEvBatchSelect");
+                    var evWoSel = document.getElementById("studioEvWoSelect");
+                    var btnFinish = document.getElementById("btnFinishEvBatch");
+                    var groupMap = <?= json_encode($evBatchGroups, JSON_UNESCAPED_UNICODE) ?> || {};
+
+                    if (evBatchSel) {
+                      evBatchSel.addEventListener("change", function () {
+                        var bNum = evBatchSel.value || "";
+                        var url = new URL(window.location.href);
+                        url.searchParams.set("menu", "ev_charger");
+                        if (bNum) {
+                          url.searchParams.set("ev_batch_num", bNum);
+                          // Pertahankan WO yang sama jika tersedia di batch tujuan
+                          var curWo = evWoSel ? (evWoSel.value || "") : "";
+                          var matchBatchId = 0;
+                          if (curWo && groupMap[bNum] && Array.isArray(groupMap[bNum].items)) {
+                            for (var i = 0; i < groupMap[bNum].items.length; i++) {
+                              if (groupMap[bNum].items[i].wo === curWo) {
+                                matchBatchId = groupMap[bNum].items[i].batch_id;
+                                break;
+                              }
+                            }
+                          }
+                          if (matchBatchId) {
+                            url.searchParams.set("wo", curWo);
+                            url.searchParams.set("batch_id", String(matchBatchId));
+                          } else {
+                            url.searchParams.delete("wo");
+                            url.searchParams.delete("batch_id");
+                          }
+                        } else {
+                          url.searchParams.set("ev_batch_num", "");
+                          url.searchParams.delete("wo");
+                          url.searchParams.delete("batch_id");
+                        }
+                        if (typeof window.showAppLoadingScreen === "function") {
+                          window.showAppLoadingScreen("Memuat batch...", "batch");
+                        }
+                        window.location.href = url.toString();
+                      });
+                    }
+
+                    if (evWoSel) {
+                      evWoSel.addEventListener("change", function () {
+                        var opt = evWoSel.options[evWoSel.selectedIndex];
+                        var wo = evWoSel.value || "";
+                        var bid = opt ? (opt.getAttribute("data-batch-id") || "") : "";
+                        var url = new URL(window.location.href);
+                        url.searchParams.set("menu", "ev_charger");
+                        if (evBatchSel && evBatchSel.value) {
+                          url.searchParams.set("ev_batch_num", evBatchSel.value);
+                        }
+                        if (wo && bid) {
+                          url.searchParams.set("wo", wo);
+                          url.searchParams.set("batch_id", bid);
+                        } else {
+                          url.searchParams.delete("wo");
+                          url.searchParams.delete("batch_id");
+                        }
+                        if (typeof window.showAppLoadingScreen === "function") {
+                          window.showAppLoadingScreen("Memuat data batch...", "batch");
+                        }
+                        window.location.href = url.toString();
+                      });
+                    }
+
+                    if (btnFinish && evBatchSel) {
+                      btnFinish.addEventListener("click", function (e) {
+                        var bNum = evBatchSel.value || "";
+                        if (!bNum) {
+                          e.preventDefault();
+                          alert("Pilih Batch yang ingin di-finish terlebih dahulu.");
+                          return;
+                        }
+                        var opt = evBatchSel.options[evBatchSel.selectedIndex];
+                        var label = opt ? opt.textContent.trim() : ("Batch " + bNum);
+                        if (!confirm("Yakin finish / hapus SELURUH model PCB dalam " + label + "? Batch lain tidak akan terpengaruh.")) {
+                          e.preventDefault();
+                        }
+                      });
+                    }
+                  })();
+                </script>
+              <?php else: ?>
+                <!-- Row 1: Select Work Order + Split + Finish -->
+                <form method="POST" id="splitForm">
+                  <input type="hidden" name="menu" value="<?= htmlspecialchars($menu) ?>">
+                  <div class="studio-form-group">
+                    <div class="studio-split-row">
+                      <select id="studioWoSelect" name="wo_selected" class="studio-select" required>
+                        <option value="">Select Work Order</option>
+                        <?php
+                        $woRes = $koneksi->query("SELECT wo, COUNT(*) jml FROM {$pcbNumberTable} WHERE wo IS NOT NULL GROUP BY wo ORDER BY wo");
+                        while ($w = $woRes->fetch_assoc()) {
+                            $woVal = htmlspecialchars($w['wo']);
+                            $selWo = ($selectedWO === $w['wo']) ? 'selected' : '';
+                            echo "<option value='{$woVal}' {$selWo}>{$woVal} ({$w['jml']})</option>";
+                        }
+                        ?>
+                      </select>
+                      <button type="submit" name="split" id="btnSplitWo" class="studio-btn studio-btn-split">Split</button>
+                      <button type="submit" name="finish" class="studio-btn studio-btn-finish" onclick="return confirm('Yakin hapus seluruh data WO ini?')">
+                        Finish
+                      </button>
+                    </div>
+                  </div>
+
+                  <?php if (!empty($msgSplit)): ?>
+                    <p class="status-msg" style="font-size: 12px; margin-top: 6px;"><?= htmlspecialchars($msgSplit) ?></p>
+                  <?php endif; ?>
+                  <?php if (!empty($msgFinish)): ?>
+                    <p class="status-msg" style="font-size: 12px; margin-top: 6px;"><?= htmlspecialchars($msgFinish) ?></p>
+                  <?php endif; ?>
+                </form>
                 <?php
                 $loadingId = 'splitLoadingScreen';
                 $loadingLabel = 'Memproses Split Nomor...';
@@ -4716,48 +5284,33 @@ if ($recordType === 'nameplate') {
                     });
                   })();
                 </script>
+
+                <!-- Row 2: Select Batch -->
+                <div class="studio-form-group" style="margin-top: 12px; margin-bottom: 0;">
+                  <label class="studio-label">Select Batch</label>
+                  <select id="studioBatchSelect" name="batch_id" class="studio-select" <?= empty($selectedWO) ? 'disabled' : '' ?>>
+                    <option value=""><?= empty($selectedWO) ? 'Select Batch' : '-- Select Batch --' ?></option>
+                    <?php
+                    if (!empty($selectedWO)) {
+                        $batchQuery = "SELECT * FROM {$pcbBatchTable} WHERE wo='" . $koneksi->real_escape_string($selectedWO) . "' ORDER BY id ASC";
+                        $batchList = $koneksi->query($batchQuery);
+                        while ($batchList && $batch = $batchList->fetch_assoc()) {
+                            $id = (int) $batch['id'];
+                            $sel = ($selectedBatchId == $id) ? 'selected' : '';
+                            $label = htmlspecialchars($batch['nama_batch']);
+
+                            $checkBatchPrint = $koneksi->query("SELECT COUNT(*) as cnt FROM {$pcbPrintLogTable} WHERE batch_id=$id");
+                            $batchPrintRow = $checkBatchPrint ? $checkBatchPrint->fetch_assoc() : null;
+                            if ($batchPrintRow && $batchPrintRow['cnt'] > 0) {
+                                $label .= ' (Sudah Print)';
+                            }
+                            echo "<option value='{$id}' {$sel}>{$label}</option>";
+                        }
+                    }
+                    ?>
+                  </select>
+                </div>
               <?php endif; ?>
-
-              <!-- Row 2: Select Batch -->
-              <div class="studio-form-group" style="margin-top: 12px; margin-bottom: 0;">
-                <label class="studio-label">Select Batch</label>
-                <select id="studioBatchSelect" name="batch_id" class="studio-select" <?= empty($selectedWO) ? 'disabled' : '' ?>>
-                  <option value=""><?= empty($selectedWO) ? 'Select Batch' : '-- Select Batch --' ?></option>
-                  <?php
-                  if (!empty($selectedWO)) {
-                      $batchQuery = "SELECT * FROM {$pcbBatchTable} WHERE wo='" . $koneksi->real_escape_string($selectedWO) . "' ORDER BY id ASC";
-                      $batchList = $koneksi->query($batchQuery);
-                      while ($batchList && $batch = $batchList->fetch_assoc()) {
-                          $id = (int) $batch['id'];
-                          $sel = ($selectedBatchId == $id) ? 'selected' : '';
-                          $label = htmlspecialchars($batch['nama_batch']);
-
-                          if ($isEvChargerMenu) {
-                              $statRes = $koneksi->query("SELECT COUNT(*) AS total_cnt, SUM(CASE WHEN is_printed = 1 THEN 1 ELSE 0 END) AS printed_cnt, SUM(CASE WHEN is_printed = 0 THEN 1 ELSE 0 END) AS unprinted_cnt FROM ev_charger_nomor_barcode WHERE batch_id=$id");
-                              $statRow = $statRes ? $statRes->fetch_assoc() : null;
-                              $tCnt = (int) ($statRow['total_cnt'] ?? 0);
-                              $pCnt = (int) ($statRow['printed_cnt'] ?? 0);
-                              $uCnt = (int) ($statRow['unprinted_cnt'] ?? 0);
-                              if ($tCnt > 0 && $uCnt === 0) {
-                                  $label .= ' (Selesai)';
-                              } elseif ($pCnt > 0) {
-                                  $label .= " (Sisa {$uCnt}/{$tCnt})";
-                              } else {
-                                  $label .= " ({$tCnt} nomor)";
-                              }
-                          } else {
-                              $checkBatchPrint = $koneksi->query("SELECT COUNT(*) as cnt FROM {$pcbPrintLogTable} WHERE batch_id=$id");
-                              $batchPrintRow = $checkBatchPrint ? $checkBatchPrint->fetch_assoc() : null;
-                              if ($batchPrintRow && $batchPrintRow['cnt'] > 0) {
-                                  $label .= ' (Sudah Print)';
-                              }
-                          }
-                          echo "<option value='{$id}' {$sel}>{$label}</option>";
-                      }
-                  }
-                  ?>
-                </select>
-              </div>
 
               <?php if (!empty($selectedWO)): ?>
                 <div style="margin-top: 10px; display: flex; justify-content: flex-end;">
@@ -7172,7 +7725,7 @@ if ($recordType === 'nameplate') {
           }
 
           function enhanceSelect(select) {
-            if (!select || select.dataset.enhancedSelect === "1" || select.multiple) {
+            if (!select || select.dataset.enhancedSelect === "1" || select.dataset.nativeSelect === "1" || select.multiple) {
               return;
             }
 
@@ -7267,6 +7820,7 @@ if ($recordType === 'nameplate') {
             });
 
             select.addEventListener("change", syncFromSelect);
+            select.addEventListener("customselect:sync", syncFromSelect);
 
             if (select.form) {
               select.form.addEventListener("reset", function () {
@@ -7408,6 +7962,12 @@ if ($recordType === 'nameplate') {
       if (items.length === 0) {
         alert("Masukkan data untuk diprint terlebih dahulu.");
         return;
+      }
+
+      if (layout === 'ke_modem' && window.CUSTOM_KE_MODEM_TEMPLATE && typeof window.printKeModemFromCanvasTemplate === 'function') {
+        if (window.printKeModemFromCanvasTemplate(window.CUSTOM_KE_MODEM_TEMPLATE, items)) {
+          return;
+        }
       }
 
       var w = window.open('', '_blank');
@@ -9256,6 +9816,7 @@ if ($recordType === 'nameplate') {
       initAllModules();
     }
   </script>
+  <?php require_once __DIR__ . '/print_template_helper.php'; echo renderCustomKeModemTemplateJsHelper(); ?>
   <script src="JS2/machine-id-print.js?v=<?= file_exists(__DIR__ . '/JS2/machine-id-print.js') ? filemtime(__DIR__ . '/JS2/machine-id-print.js') : time() ?>"></script>
   <?php include 'export_record_modal.php'; ?>
 </body>

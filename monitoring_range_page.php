@@ -78,18 +78,23 @@ $mrJsVer = file_exists(__DIR__ . '/JS2/monitoring-range.js') ? filemtime(__DIR__
       <section class="mr-panel-card" aria-labelledby="mrActivePanelTitle">
         <div class="mr-panel-head">
           <h2 class="mr-panel-title" id="mrActivePanelTitle">[1] RANGE WO AKTIF — SISA NOMOR BARCODE</h2>
-          <label class="mr-search-box">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-              <circle cx="11" cy="11" r="7.5" />
-              <path d="M20 20l-3.8-3.8" stroke-linecap="round" />
-            </svg>
-            <input
-              type="search"
-              id="mrWoSearchInput"
-              placeholder="Cari WO atau nomor..."
-              autocomplete="off"
-            />
-          </label>
+          <div class="mr-panel-controls">
+            <select id="mrBatchFilterSelect" class="mr-batch-filter" data-native-select="1" aria-label="Pilih Batch" hidden>
+              <option value="">Semua Batch</option>
+            </select>
+            <label class="mr-search-box">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <circle cx="11" cy="11" r="7.5" />
+                <path d="M20 20l-3.8-3.8" stroke-linecap="round" />
+              </svg>
+              <input
+                type="search"
+                id="mrWoSearchInput"
+                placeholder="Cari WO atau nomor..."
+                autocomplete="off"
+              />
+            </label>
+          </div>
         </div>
         <div class="mr-row-list" id="mrActiveWoList">
           <div class="mr-empty-state">Memuat data WO aktif dari database...</div>

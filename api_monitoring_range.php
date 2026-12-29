@@ -496,43 +496,67 @@ function mrBuildBatchBasedSlide($koneksi, array $cfg) {
 }
 
 function mrBuildEvChargerSlide($koneksi) {
-    // 1. Active WOs (batch_id IS NOT NULL)
+    // 1. Active WOs grouped per Batch (batch_id) agar sisa quantity per batch terlihat jelas
     $activeWos = [];
     $totalActiveAll = 0;
     $totalPrintedAll = 0;
     $lowStockAlerts = [];
+    $uniqueBatchNums = [];
+    $batchTotalsSummary = [];
 
     $resActive = $koneksi->query(
-        "SELECT wo,
+        "SELECT n.batch_id,
+                b.nama_batch,
+                n.wo,
                 COUNT(*) AS total_cnt,
-                SUM(CASE WHEN is_printed = 1 THEN 1 ELSE 0 END) AS printed_cnt,
-                MIN(nomor) AS min_num,
-                MAX(nomor) AS max_num,
-                MAX(id) AS max_id
-         FROM ev_charger_nomor_barcode
-         WHERE batch_id IS NOT NULL AND wo IS NOT NULL AND wo <> ''
-         GROUP BY wo
-         ORDER BY MAX(id) DESC"
+                SUM(CASE WHEN n.is_printed = 1 THEN 1 ELSE 0 END) AS printed_cnt,
+                MIN(n.nomor) AS min_num,
+                MAX(n.nomor) AS max_num,
+                MAX(n.id) AS max_id
+         FROM ev_charger_nomor_barcode n
+         INNER JOIN ev_charger_batch b ON b.id = n.batch_id
+         WHERE n.batch_id IS NOT NULL AND n.wo IS NOT NULL AND n.wo <> ''
+         GROUP BY n.batch_id, b.nama_batch, n.wo
+         ORDER BY n.batch_id ASC"
     );
     while ($resActive && $row = $resActive->fetch_assoc()) {
+        $batchId = (int) ($row['batch_id'] ?? 0);
+        $batchName = trim((string) ($row['nama_batch'] ?? ''));
         $wo = trim((string) $row['wo']);
         $total = (int) $row['total_cnt'];
         $printed = (int) $row['printed_cnt'];
         if ($wo === '' || $total <= 0) {
             continue;
         }
+        $batchNum = 0;
+        if (preg_match('/[_\s-]*batch\s*(\d+)$/i', $wo, $wm)) {
+            $batchNum = (int) $wm[1];
+        } elseif (preg_match('/\bBatch\s*(\d+)\b/i', $batchName, $bm)) {
+            $batchNum = (int) $bm[1];
+        }
+        $batchLabel = $batchNum > 0 ? ('Batch ' . $batchNum) : ($batchName !== '' ? $batchName : ('Batch #' . $batchId));
+        if ($batchNum > 0) {
+            $uniqueBatchNums[$batchNum] = true;
+        }
+
         $remaining = max(0, $total - $printed);
         $pct = (int) round(($printed / $total) * 100);
 
         $totalActiveAll += $total;
         $totalPrintedAll += $printed;
 
+        if (!isset($batchTotalsSummary[$batchLabel])) {
+            $batchTotalsSummary[$batchLabel] = ['remaining' => 0, 'total' => 0, 'num' => $batchNum];
+        }
+        $batchTotalsSummary[$batchLabel]['remaining'] += $remaining;
+        $batchTotalsSummary[$batchLabel]['total'] += $total;
+
         if ($remaining === 0) {
             $status = ['text' => 'Selesai', 'variant' => 'success', 'icon' => 'dot'];
         } elseif ($pct >= 80) {
             $status = ['text' => 'Hampir Habis', 'variant' => 'cyan', 'icon' => 'dot'];
             $lowStockAlerts[] = [
-                'wo' => $wo,
+                'wo' => $wo . ' (' . $batchLabel . ')',
                 'remaining' => $remaining,
                 'total' => $total,
                 'pct' => $pct
@@ -542,9 +566,16 @@ function mrBuildEvChargerSlide($koneksi) {
         }
         $progressColor = mrGetProgressBarColor($remaining, $total);
 
+        $openUrl = 'view.php?menu=ev_charger'
+            . ($batchNum > 0 ? '&ev_batch_num=' . $batchNum : '')
+            . '&wo=' . urlencode($wo)
+            . '&batch_id=' . $batchId;
+
         $activeWos[] = [
             'wo' => $wo,
-            'model' => 'PCB EV Charger',
+            'model' => $batchLabel,
+            'batchNum' => $batchNum,
+            'batchLabel' => $batchLabel,
             'rangeStart' => mrCleanBarcodeStr($row['min_num']),
             'rangeEnd' => mrCleanBarcodeStr($row['max_num']),
             'remaining' => $remaining,
@@ -553,20 +584,25 @@ function mrBuildEvChargerSlide($koneksi) {
             'progressColor' => $progressColor,
             'progressLabel' => 'Tercetak ' . mrFormatNumber($printed) . ' dari ' . mrFormatNumber($total) . ' pcs',
             'status' => $status,
-            'openUrl' => 'view.php?menu=ev_charger&wo=' . urlencode($wo),
+            'openUrl' => $openUrl,
             '_sort' => ($remaining > 0 ? 1 : 0),
-            '_maxId' => (int) $row['max_id']
+            '_batchNum' => $batchNum,
+            '_wo' => $wo
         ];
     }
 
+    // Urutkan per nomor batch (ASC) agar Batch 3 & Batch 4 terkelompok rapi, item yang masih berjalan di atas selesai
     usort($activeWos, function ($a, $b) {
+        if ($a['_batchNum'] !== $b['_batchNum']) {
+            return $a['_batchNum'] - $b['_batchNum'];
+        }
         if ($a['_sort'] !== $b['_sort']) {
             return $b['_sort'] - $a['_sort'];
         }
-        return $b['_maxId'] - $a['_maxId'];
+        return strcmp($a['_wo'], $b['_wo']);
     });
     foreach ($activeWos as &$aw) {
-        unset($aw['_sort'], $aw['_maxId']);
+        unset($aw['_sort'], $aw['_batchNum'], $aw['_wo']);
     }
     unset($aw);
 
@@ -652,11 +688,21 @@ function mrBuildEvChargerSlide($koneksi) {
         ? (int) round(($totalPrintedAll / $totalActiveAll) * 100)
         : 0;
 
+    $batchSummaryParts = [];
+    foreach ($batchTotalsSummary as $bl => $bs) {
+        $batchSummaryParts[] = $bl . ': sisa ' . mrFormatNumber($bs['remaining']) . '/' . mrFormatNumber($bs['total']);
+    }
+    $activeWoSubtext = $totalActiveAll > 0
+        ? (!empty($batchSummaryParts)
+            ? implode(' • ', $batchSummaryParts)
+            : (mrFormatNumber($totalPrintedAll) . ' dari ' . mrFormatNumber($totalActiveAll) . ' label tercetak'))
+        : 'Belum ada WO EV Charge yang di-split';
+
     return [
         'id' => 'ev-charge',
         'label' => 'EV Charge',
         'title' => 'Monitoring Range — EV Charge',
-        'subtitle' => 'Pantau sisa nomor range PCB EV Charger, WO belum split, dan aktivitas cetak.',
+        'subtitle' => 'Pantau sisa nomor range PCB EV Charger per batch, WO belum split, dan aktivitas cetak.',
         'accent' => '#38bdf8',
         'accentTextOnFill' => '#ffffff',
         'accentSoft' => 'rgba(56, 189, 248, 0.16)',
@@ -666,9 +712,8 @@ function mrBuildEvChargerSlide($koneksi) {
             'remainingNumbers' => $remainingAll,
             'totalActiveNumbers' => $totalActiveAll,
             'activeWoBadge' => count($activeWos) > 0 ? 'Berjalan' : 'Kosong',
-            'activeWoSubtext' => $totalActiveAll > 0
-                ? (mrFormatNumber($totalPrintedAll) . ' dari ' . mrFormatNumber($totalActiveAll) . ' label tercetak')
-                : 'Belum ada WO EV Charge yang di-split',
+            'activeWoCountLabel' => count($uniqueBatchNums) > 0 ? (count($uniqueBatchNums) . ' Batch') : (count($activeWos) . ' WO'),
+            'activeWoSubtext' => $activeWoSubtext,
             'pendingBadge' => count($pendingWos) > 0 ? 'Menunggu Split' : 'Terbagi',
             'pendingSubtextSuffix' => 'nomor menunggu split batch'
         ],
