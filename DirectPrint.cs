@@ -537,6 +537,13 @@ namespace PCBBarcodePrint
          */
         private static bool IsSymbolicDevicePresent(string symPath)
         {
+            int err;
+            return IsSymbolicDevicePresent(symPath, out err);
+        }
+
+        private static bool IsSymbolicDevicePresent(string symPath, out int lastError)
+        {
+            lastError = 0;
             if (string.IsNullOrEmpty(symPath)) return false;
             IntPtr h = CreateFileW(
                 symPath,
@@ -554,10 +561,60 @@ namespace PCBBarcodePrint
             }
 
             int err = Marshal.GetLastWin32Error();
+            lastError = err;
             if (err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION)
             {
                 return true;
             }
+            return false;
+        }
+
+        private static bool TryReadUsbDeviceParameters(RegistryKey devKey, out int portNum, out string portDesc, out string serialNum)
+        {
+            portNum = -1;
+            portDesc = "";
+            serialNum = "";
+            if (devKey == null) return false;
+
+            using (RegistryKey paramKey = devKey.OpenSubKey(@"#\Device Parameters"))
+            {
+                if (paramKey != null)
+                {
+                    object pNumObj = paramKey.GetValue("Port Number");
+                    if (pNumObj != null)
+                    {
+                        try { portNum = Convert.ToInt32(pNumObj); } catch { }
+                    }
+                    portDesc = (paramKey.GetValue("Port Description") as string) ?? "";
+                    serialNum = (paramKey.GetValue("Serial Number") as string) ?? "";
+                    return true;
+                }
+            }
+
+            // Fallback: sebagian driver/versi Windows menyimpan Device Parameters di bawah subkey reference string lain
+            try
+            {
+                foreach (string refName in devKey.GetSubKeyNames())
+                {
+                    if (string.IsNullOrEmpty(refName)) continue;
+                    using (RegistryKey paramKey = devKey.OpenSubKey(refName + @"\Device Parameters"))
+                    {
+                        if (paramKey != null)
+                        {
+                            object pNumObj = paramKey.GetValue("Port Number");
+                            if (pNumObj != null)
+                            {
+                                try { portNum = Convert.ToInt32(pNumObj); } catch { }
+                            }
+                            portDesc = (paramKey.GetValue("Port Description") as string) ?? "";
+                            serialNum = (paramKey.GetValue("Serial Number") as string) ?? "";
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+
             return false;
         }
 
@@ -606,23 +663,22 @@ namespace PCBBarcodePrint
                             int portNum = -1;
                             string portDesc = "";
                             string serialNum = "";
-
-                            using (RegistryKey paramKey = devKey.OpenSubKey(@"#\Device Parameters"))
-                            {
-                                if (paramKey != null)
-                                {
-                                    object pNumObj = paramKey.GetValue("Port Number");
-                                    if (pNumObj != null)
-                                    {
-                                        try { portNum = Convert.ToInt32(pNumObj); } catch { }
-                                    }
-                                    portDesc = (paramKey.GetValue("Port Description") as string) ?? "";
-                                    serialNum = (paramKey.GetValue("Serial Number") as string) ?? "";
-                                }
-                            }
+                            TryReadUsbDeviceParameters(devKey, out portNum, out portDesc, out serialNum);
 
                             bool started = IsDevNodeStarted(devInstance);
-                            bool symOk = started && (string.IsNullOrEmpty(symPath) || IsSymbolicDevicePresent(symPath));
+                            bool symOk = started;
+                            if (started && !string.IsNullOrEmpty(symPath))
+                            {
+                                int symErr;
+                                bool present = IsSymbolicDevicePresent(symPath, out symErr);
+                                // Hanya anggap offline bila kernel eksplisit melaporkan interface hilang/terputus.
+                                // Jika CM_Get_DevNode_Status sudah DN_STARTED (problem == 0), error non-disconnect
+                                // (mis. ACL / format reference string) tidak boleh menandai printer ON sebagai Offline.
+                                if (!present && IsDeviceDisconnectedWin32Error(symErr))
+                                {
+                                    symOk = false;
+                                }
+                            }
 
                             list.Add(new UsbInterfaceCandidate
                             {
@@ -726,6 +782,59 @@ namespace PCBBarcodePrint
             }
             catch { }
 
+            bool isVirtualPort = port.Equals("PORTPROMPT:", StringComparison.OrdinalIgnoreCase) ||
+                                 port.Equals("FILE:", StringComparison.OrdinalIgnoreCase) ||
+                                 port.Equals("nul:", StringComparison.OrdinalIgnoreCase) ||
+                                 port.StartsWith("SHRFAX", StringComparison.OrdinalIgnoreCase);
+
+            // 1b. Cek Standard TCP/IP Port LEBIH DULU (sebelum fallback USB Tier 3)
+            // agar printer Zebra jaringan dengan nama port non-"IP_" (mis. "192.168.1.50" / "Zebra_LAN")
+            // tidak salah dicocokkan ke entry USB lama yang sudah dicabut.
+            if (!isVirtualPort && !string.IsNullOrEmpty(port) &&
+                !port.StartsWith("USB", StringComparison.OrdinalIgnoreCase) &&
+                !port.StartsWith("WSD-", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    string tcpReg = @"SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports\" + port;
+                    using (RegistryKey tcpKey = Registry.LocalMachine.OpenSubKey(tcpReg))
+                    {
+                        if (tcpKey != null)
+                        {
+                            string host = (tcpKey.GetValue("IPAddress") as string) ?? "";
+                            if (string.IsNullOrWhiteSpace(host))
+                            {
+                                host = (tcpKey.GetValue("HostName") as string) ?? "";
+                            }
+                            int tcpPort = 9100;
+                            object pObj = tcpKey.GetValue("PortNumber");
+                            if (pObj != null)
+                            {
+                                try { tcpPort = Convert.ToInt32(pObj); } catch { }
+                            }
+                            if (!string.IsNullOrWhiteSpace(host))
+                            {
+                                info.TcpHost = host.Trim();
+                                info.TcpPort = tcpPort > 0 ? tcpPort : 9100;
+                                // Jika spooler sedang memiliki job aktif pada port 9100, port mungkin sibuk (single-socket printer),
+                                // sehingga kegagalan koneksi paralel tidak boleh dianggap offline selama spooler tidak melaporkan offline.
+                                info.IsOnline = hasActiveSpoolJobs ? true : CheckTcpEndpointAlive(info.TcpHost, info.TcpPort, 1000);
+                                return info;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 1c. Cek WSD Port lebih dulu (cocokkan PnPData DeviceInstanceId maupun SWD\PRINTENUM\<port>)
+            if (port.StartsWith("WSD-", StringComparison.OrdinalIgnoreCase))
+            {
+                bool wsdOnline = (pnpFound && pnpOnline) || IsDevNodeStarted(@"SWD\PRINTENUM\" + port);
+                info.IsOnline = wsdOnline;
+                return info;
+            }
+
             // 2. Cocokkan dengan interface fisik GUID_DEVINTERFACE_USBPRINT ({28d78fad-5a12-11d1-ae5b-0000f803a8c2})
             int usbPortNum = ParseUsbPortNumber(port);
             List<UsbInterfaceCandidate> allUsb = EnumerateUsbPrintInterfaces();
@@ -777,13 +886,11 @@ namespace PCBBarcodePrint
                 }
             }
 
-            // Tier 3: Jika printer adalah Zebra pada custom port monitor (bukan TCP/IP & bukan virtual FILE/PORTPROMPT)
-            bool isVirtualPort = port.Equals("PORTPROMPT:", StringComparison.OrdinalIgnoreCase) ||
-                                 port.Equals("FILE:", StringComparison.OrdinalIgnoreCase) ||
-                                 port.Equals("nul:", StringComparison.OrdinalIgnoreCase) ||
-                                 port.StartsWith("SHRFAX", StringComparison.OrdinalIgnoreCase);
+            // Tier 3: Jika printer adalah Zebra pada custom port monitor (bukan TCP/IP, WSD, COM/LPT, maupun virtual)
+            bool isSerialOrParallel = port.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ||
+                                      port.StartsWith("LPT", StringComparison.OrdinalIgnoreCase);
 
-            if (matchedUsb.Count == 0 && info.IsZebra && !isVirtualPort &&
+            if (matchedUsb.Count == 0 && info.IsZebra && !isVirtualPort && !isSerialOrParallel &&
                 !port.StartsWith("IP_", StringComparison.OrdinalIgnoreCase) &&
                 !port.StartsWith("WSD-", StringComparison.OrdinalIgnoreCase))
             {
@@ -808,11 +915,14 @@ namespace PCBBarcodePrint
                     }
                 }
 
-                if (onlineCand != null && (!pnpFound || pnpOnline))
+                // Jika interface USB fisik yang cocok benar-benar online/DN_STARTED,
+                // utamakan fakta hardware live tersebut — jangan ditimpa oleh PnPData\DeviceInstanceId stale/phantom
+                // (mis. akibat pindah port USB, USB hub, atau update driver ZDesigner v5/v8/v10).
+                if (onlineCand != null)
                 {
                     info.IsOnline = true;
                     info.UsbDevicePath = onlineCand.SymbolicPath;
-                    if (string.IsNullOrEmpty(info.DeviceInstance))
+                    if (string.IsNullOrEmpty(info.DeviceInstance) || !pnpOnline)
                     {
                         info.DeviceInstance = onlineCand.DeviceInstance;
                     }
@@ -828,51 +938,6 @@ namespace PCBBarcodePrint
             {
                 info.IsOnline = false;
                 return info;
-            }
-
-            // 3. Cek WSD Port
-            if (port.StartsWith("WSD-", StringComparison.OrdinalIgnoreCase))
-            {
-                info.IsOnline = IsDevNodeStarted(@"SWD\PRINTENUM\" + port);
-                return info;
-            }
-
-            // 4. Cek Standard TCP/IP Port (misal printer Zebra Ethernet port 9100)
-            if (!isVirtualPort && !string.IsNullOrEmpty(port))
-            {
-                try
-                {
-                    string tcpReg = @"SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports\" + port;
-                    using (RegistryKey tcpKey = Registry.LocalMachine.OpenSubKey(tcpReg))
-                    {
-                        if (tcpKey != null)
-                        {
-                            string host = (tcpKey.GetValue("IPAddress") as string) ?? "";
-                            if (string.IsNullOrWhiteSpace(host))
-                            {
-                                host = (tcpKey.GetValue("HostName") as string) ?? "";
-                            }
-                            int tcpPort = 9100;
-                            object pObj = tcpKey.GetValue("PortNumber");
-                            if (pObj != null)
-                            {
-                                try { tcpPort = Convert.ToInt32(pObj); } catch { }
-                            }
-                            if (!string.IsNullOrWhiteSpace(host))
-                            {
-                                info.TcpHost = host.Trim();
-                                info.TcpPort = tcpPort > 0 ? tcpPort : 9100;
-                                // Jika spooler sedang memiliki job aktif pada port 9100, port mungkin sibuk (single-socket printer),
-                                // sehingga kegagalan koneksi paralel tidak boleh dianggap offline selama spooler tidak melaporkan offline.
-                                if (!hasActiveSpoolJobs)
-                                {
-                                    info.IsOnline = CheckTcpEndpointAlive(info.TcpHost, info.TcpPort, 350);
-                                }
-                            }
-                        }
-                    }
-                }
-                catch { }
             }
 
             return info;
