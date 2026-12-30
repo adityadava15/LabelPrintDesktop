@@ -7,6 +7,13 @@ if (!defined('FREE_CANVAS_INCLUDED')) {
   <!-- TOP TOOLBAR -->
   <div class="fc-toolbar">
     <div class="fc-toolbar-group">
+      <button type="button" class="fc-tb-btn fc-tb-toggle is-active" id="fcBtnToggleLeft" title="Tampilkan / Sembunyikan Panel Alat">Alat</button>
+      <button type="button" class="fc-tb-btn fc-tb-toggle is-active" id="fcBtnToggleRight" title="Tampilkan / Sembunyikan Panel Properti">Properti</button>
+    </div>
+
+    <div class="fc-toolbar-sep"></div>
+
+    <div class="fc-toolbar-group">
       <select id="fcPresetSelect" class="fc-select fc-preset-select" data-native-select="1" title="Preset Ukuran Label">
         <option value="">-- Preset Ukuran --</option>
         <option value="pcb_single">PCB Single (26.6 x 11.3 mm)</option>

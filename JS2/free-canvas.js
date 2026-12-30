@@ -221,6 +221,8 @@
   var idCounter = 1;
   var toastTimer = null;
   var editingTextId = null;
+  var autoFitActive = true;
+  var resizeTimer = null;
 
   var dom = {};
 
@@ -775,13 +777,19 @@
     var vpRect = dom.viewport.getBoundingClientRect();
     var cRect = dom.canvas.getBoundingClientRect();
     var ppm = pxPerMm();
+    var dpr = Math.max(1, window.devicePixelRatio || 1);
 
-    // Horizontal ruler
+    // Horizontal ruler (HiDPI sharp)
     var rh = dom.rulerH;
     var rw = Math.max(100, Math.floor(dom.rulerHWrap.clientWidth));
-    if (rh.width !== rw) rh.width = rw;
-    rh.height = 22;
+    if (rh.width !== Math.round(rw * dpr) || rh.height !== Math.round(22 * dpr)) {
+      rh.width = Math.round(rw * dpr);
+      rh.height = Math.round(22 * dpr);
+      rh.style.width = rw + "px";
+      rh.style.height = "22px";
+    }
     var ctxH = rh.getContext("2d");
+    ctxH.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctxH.fillStyle = bg;
     ctxH.fillRect(0, 0, rw, 22);
     ctxH.strokeStyle = tickColor;
@@ -805,12 +813,17 @@
     }
     ctxH.stroke();
 
-    // Vertical ruler
+    // Vertical ruler (HiDPI sharp)
     var rv = dom.rulerV;
     var rvh = Math.max(100, Math.floor(dom.rulerVWrap.clientHeight));
-    rv.width = 22;
-    if (rv.height !== rvh) rv.height = rvh;
+    if (rv.width !== Math.round(22 * dpr) || rv.height !== Math.round(rvh * dpr)) {
+      rv.width = Math.round(22 * dpr);
+      rv.height = Math.round(rvh * dpr);
+      rv.style.width = "22px";
+      rv.style.height = rvh + "px";
+    }
     var ctxV = rv.getContext("2d");
+    ctxV.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctxV.fillStyle = bg;
     ctxV.fillRect(0, 0, 22, rvh);
     ctxV.strokeStyle = tickColor;
@@ -1562,14 +1575,24 @@
     pushHistory();
   }
 
+  function syncWorkspaceHeight() {
+    if (!dom.root) return;
+    var header = document.querySelector(".studio-header");
+    var headerH = header ? Math.ceil(header.getBoundingClientRect().height) : 116;
+    dom.root.style.setProperty("--fc-header-h", headerH + "px");
+  }
+
   function zoomToFit() {
     var vp = dom.viewport;
     if (!vp) return;
-    var availW = Math.max(200, vp.clientWidth - 130);
-    var availH = Math.max(160, vp.clientHeight - 130);
+    autoFitActive = true;
+    var padX = Math.max(44, Math.min(110, Math.round(vp.clientWidth * 0.12)));
+    var padY = Math.max(44, Math.min(110, Math.round(vp.clientHeight * 0.14)));
+    var availW = Math.max(160, vp.clientWidth - padX);
+    var availH = Math.max(120, vp.clientHeight - padY);
     var zW = availW / (state.canvas.widthMm * BASE_PX_PER_MM);
     var zH = availH / (state.canvas.heightMm * BASE_PX_PER_MM);
-    state.zoom = clamp(Math.round(Math.min(zW, zH) * 20) / 20, 0.4, 3.5);
+    state.zoom = clamp(Math.round(Math.min(zW, zH) * 20) / 20, 0.25, 6.0);
     renderCanvasSurface();
     renderElements();
     requestAnimationFrame(renderRulers);
@@ -1839,7 +1862,28 @@
     });
 
     dom.viewport.addEventListener("scroll", function () { renderRulers(); });
-    window.addEventListener("resize", function () { renderRulers(); });
+    window.addEventListener("resize", function () {
+      syncWorkspaceHeight();
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        if (autoFitActive) zoomToFit();
+        else renderRulers();
+      }, 60);
+    });
+
+    if (typeof window.ResizeObserver === "function") {
+      var ro = new window.ResizeObserver(function () {
+        syncWorkspaceHeight();
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function () {
+          if (autoFitActive) zoomToFit();
+          else renderRulers();
+        }, 50);
+      });
+      var hdr = document.querySelector(".studio-header");
+      if (hdr) ro.observe(hdr);
+      if (dom.viewport) ro.observe(dom.viewport);
+    }
 
     // Re-render rulers when theme toggles
     var themeBtn = document.getElementById("themeToggleBtn");
@@ -2220,8 +2264,29 @@
     dom.btnRuler.addEventListener("click", function () { state.canvas.showRulers = !state.canvas.showRulers; renderCanvasSurface(); renderInspector(); requestAnimationFrame(renderRulers); persistState(); });
     dom.btnMargin.addEventListener("click", function () { state.canvas.showMargin = !state.canvas.showMargin; renderCanvasSurface(); renderInspector(); persistState(); });
 
-    dom.btnZoomOut.addEventListener("click", function () { state.zoom = clamp(round1(state.zoom - 0.2), 0.4, 4); renderCanvasSurface(); renderElements(); requestAnimationFrame(renderRulers); });
-    dom.btnZoomIn.addEventListener("click", function () { state.zoom = clamp(round1(state.zoom + 0.2), 0.4, 4); renderCanvasSurface(); renderElements(); requestAnimationFrame(renderRulers); });
+    if (dom.btnToggleLeft) {
+      dom.btnToggleLeft.addEventListener("click", function () {
+        var collapsed = dom.root.classList.toggle("is-left-collapsed");
+        dom.btnToggleLeft.classList.toggle("is-active", !collapsed);
+        requestAnimationFrame(function () {
+          if (autoFitActive) zoomToFit();
+          else renderRulers();
+        });
+      });
+    }
+    if (dom.btnToggleRight) {
+      dom.btnToggleRight.addEventListener("click", function () {
+        var collapsed = dom.root.classList.toggle("is-right-collapsed");
+        dom.btnToggleRight.classList.toggle("is-active", !collapsed);
+        requestAnimationFrame(function () {
+          if (autoFitActive) zoomToFit();
+          else renderRulers();
+        });
+      });
+    }
+
+    dom.btnZoomOut.addEventListener("click", function () { autoFitActive = false; state.zoom = clamp(round1(state.zoom - 0.2), 0.25, 6); renderCanvasSurface(); renderElements(); requestAnimationFrame(renderRulers); });
+    dom.btnZoomIn.addEventListener("click", function () { autoFitActive = false; state.zoom = clamp(round1(state.zoom + 0.2), 0.25, 6); renderCanvasSurface(); renderElements(); requestAnimationFrame(renderRulers); });
     dom.btnZoomFit.addEventListener("click", zoomToFit);
 
     dom.btnImportJson.addEventListener("click", function () { dom.importJsonInput.value = ""; dom.importJsonInput.click(); });
@@ -2347,6 +2412,8 @@
       dimBadge: document.getElementById("fcDimBadge"),
       btnUndo: document.getElementById("fcBtnUndo"),
       btnRedo: document.getElementById("fcBtnRedo"),
+      btnToggleLeft: document.getElementById("fcBtnToggleLeft"),
+      btnToggleRight: document.getElementById("fcBtnToggleRight"),
       btnDuplicate: document.getElementById("fcBtnDuplicate"),
       btnDelete: document.getElementById("fcBtnDelete"),
       btnGrid: document.getElementById("fcBtnGrid"),
@@ -2399,6 +2466,7 @@
       toast: document.getElementById("fcToast")
     };
 
+    syncWorkspaceHeight();
     bindToolbarAndPanels();
     bindStageEvents();
     bindKeyboard();
